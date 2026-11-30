@@ -78,7 +78,9 @@ public static class Problems
             return ("Sağlayıcı geçici olarak yavaşlattı. Birkaç dakika bekleyip işi yeniden çalıştırın.", GoRetry);
         if (Has("fidye"))
             return ("Kaynak klasörlerde şifrelenme belirtisi görüldü. Dosyaları kontrol edin; yanlış alarmsa Ayarlar'daki korumayı gözden geçirin.", GoSettings);
-        if (Has("bozuk", "parmak izi", "Hedefte bulunamadı"))
+        if (Has(BackupAudit.NotFound))
+            return ("Yedek dosyası hedefte yok. Yedeği bilerek sildiyseniz ya da proje artık yoksa sorunu çözüldü işaretleyin; denetim bir daha bildirmez. Değilse işi yeniden çalıştırıp yeni bir yedek alın.", GoHealth);
+        if (Has("bozuk", "parmak izi"))
             return ("Yedek dosyası hedefte eksik ya da bozuk. İşi yeniden çalıştırıp yeni bir yedek alın, ardından Yedek Sağlığı denetimini çalıştırın.", GoHealth);
         if (Has("allocate", "bellek"))
             return ("Sıkıştırmaya bellek yetmedi. İşin sıkıştırma seviyesini düşürün ya da büyük klasörleri hariç tutun.", GoJob);
@@ -138,10 +140,33 @@ public static class Problems
 
     public static void Resolve(IEnumerable<long> ids)
     {
-        foreach (var id in ids) Db.Exec("UPDATE problems SET resolved=$t WHERE id=$i AND resolved IS NULL", ("$t", Now()), ("$i", id));
+        var set = ids.ToHashSet();
+        ForgetAcknowledgedLosses(List(0, true).Where(p => set.Contains(p.Id)));
+        foreach (var id in set) Db.Exec("UPDATE problems SET resolved=$t WHERE id=$i AND resolved IS NULL", ("$t", Now()), ("$i", id));
     }
 
-    public static int ResolveAll() => Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL", ("$t", Now()));
+    public static int ResolveAll()
+    {
+        ForgetAcknowledgedLosses(List(0, true));
+        return Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL", ("$t", Now()));
+    }
+
+    /// <summary>
+    /// Hedefte bulunamayan yedeği çözüldü işaretleyen kullanıcı kaybı kabul etmiştir (çoğu zaman yedeği
+    /// kendisi silmiştir ya da proje artık yoktur). Kaydı unutulur ki sonraki denetim aynı sorunu yeniden
+    /// açmasın. Dosya sonradan hedefe geri konursa denetim onu yeniden kayda alır.
+    /// </summary>
+    private static void ForgetAcknowledgedLosses(IEnumerable<Problem> problems)
+    {
+        var items = problems.Where(p => p.Kind == "audit" && p.Message == BackupAudit.NotFound).Select(p => p.Item).ToHashSet(StringComparer.Ordinal);
+        if (items.Count == 0) return;
+        foreach (var f in Db.BackupFiles().Where(f => f.Status == BackupAudit.Missing && items.Contains($"{f.Target}:{f.Base}/{f.Path}")))
+            Db.ForgetBackup(f.Target, f.Base, f.Path);
+    }
+
+    /// <summary>Kayıpları listeden kaldırınca onlar için açılmış denetim sorunları da kapanır.</summary>
+    public static int ResolveMissingBackups() =>
+        Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL AND kind='audit' AND message=$m", ("$t", Now()), ("$m", BackupAudit.NotFound));
 
     /// <summary>Kapanmış ve 90 günden eski kayıtları siler; açık sorun hiçbir zaman silinmez.</summary>
     public static int Prune() =>

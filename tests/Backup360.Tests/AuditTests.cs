@@ -54,6 +54,48 @@ public class AuditTests
     }
 
     [Fact]
+    public async Task Resolving_a_missing_backup_problem_stops_it_coming_back()
+    {
+        using var s = new Sandbox();
+        var (_, first) = await Backup(s, "Bir");
+        File.Delete(first);
+        var (_, second) = await Backup(s, "Iki");
+        File.Delete(second);
+        Assert.Equal("warning", (await BackupAudit.RunAsync(false, null, default)).Status);
+        var open = Problems.List(0, true).Where(p => p.Message == BackupAudit.NotFound).ToList();
+        Assert.Equal(2, open.Count);
+        Assert.Contains("çözüldü işaretleyin", Problems.Advice(open[0].Message).Text);
+
+        // Yalnızca seçilen sorunun kaydı unutulur; öteki kayıp bildirilmeye devam eder.
+        Problems.Resolve(new[] { open[0].Id });
+        Assert.Single(Db.BackupFiles());
+        await Task.Delay(1100);   // Önceki denetimin sorunları, yenisi aynı saniyede başlamasın diye
+        var again = await BackupAudit.RunAsync(false, null, default);
+        Assert.Contains("1 eksik", again.Detail);
+        Assert.Single(Problems.List(0, true), p => p.Message == BackupAudit.NotFound);
+        Assert.DoesNotContain(Problems.List(0, true), p => p.Item == open[0].Item);
+
+        // "Tümünü çözüldü işaretle" ve sonrasındaki denetim temiz.
+        Problems.ResolveAll();
+        Assert.Empty(Db.BackupFiles());
+        Assert.Equal("success", (await BackupAudit.RunAsync(false, null, default)).Status);
+        Assert.Empty(Problems.List(0, true));
+    }
+
+    [Fact]
+    public async Task Forgetting_losses_on_the_health_page_closes_their_problems()
+    {
+        using var s = new Sandbox();
+        var (_, file) = await Backup(s);
+        File.Delete(file);
+        await BackupAudit.RunAsync(false, null, default);
+        Assert.NotEmpty(Problems.List(0, true));
+        Db.ForgetMissingBackups();
+        Problems.ResolveMissingBackups();
+        Assert.Empty(Problems.List(0, true));
+    }
+
+    [Fact]
     public void Old_missing_backup_with_a_newer_copy_is_retired_but_never_a_base_or_a_recent_one()
     {
         var job = new Job { Id = 7, KeepDays = 3 };

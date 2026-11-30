@@ -90,6 +90,7 @@ public partial class HealthPage
     {
         if (!await Ui.Confirm("Eksik görünen yedekler listeden kaldırılsın mı? Hedefteki dosyalara dokunulmaz.")) return;
         Db.ForgetMissingBackups();
+        Problems.ResolveMissingBackups();
         Reload();
     });
 

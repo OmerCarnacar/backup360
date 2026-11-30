@@ -14,6 +14,7 @@ public sealed record BackupFile(string Target, string Base, string Path, long Jo
 public static class BackupAudit
 {
     public const string Ok = "ok", Missing = "missing", Changed = "changed", Unknown = "unknown";
+    public const string NotFound = "Hedefte bulunamadı";
 
     private static readonly Regex Stamped = new(@"^(?<item>.+)_(?<stamp>\d{8}-\d{6})\.(?<ext>[A-Za-z0-9.]+)$", RegexOptions.Compiled);
 
@@ -179,7 +180,7 @@ public static class BackupAudit
                     log.Write($"  saklama süresi dolmuş, daha yeni yedeği var; kaydı kaldırıldı: {f.Target}:{f.Base}/{f.Path}");
                     continue;
                 }
-                if (!remote.TryGetValue(f.Path, out var info)) { status = Missing; detail = "Hedefte bulunamadı"; missing++; }
+                if (!remote.TryGetValue(f.Path, out var info)) { status = Missing; detail = NotFound; missing++; }
                 else if (info.Size != f.Size || (f.Md5.Length > 0 && info.Md5.Length > 0 && !string.Equals(info.Md5, f.Md5, StringComparison.OrdinalIgnoreCase)))
                 {
                     status = Changed;
