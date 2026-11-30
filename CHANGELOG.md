@@ -1,3 +1,10 @@
+## 2026.11.30.1312
+
+### Düzeltildi
+- **Silinmiş yedek her denetimde yeniden bildiriliyordu:** Hedefte bulunamayan bir yedeğin sorunu Sorunlar sayfasında çözüldü işaretlense de sonraki denetim aynı sorunu yeniden açıyordu. Artık çözüldü işaretlenince yedeğin kaydı da kaldırılır ve denetim bir daha bildirmez. Dosya sonradan hedefe geri konursa yeniden kayda alınır. Bozuk yedekler bu kapsamda değildir
+- Yedek Sağlığı sayfasında "Kayıpları listeden kaldır" düğmesi bu yedeklerin açık sorunlarını da kapatır
+- Bu sorunun öneri metni, yedeği bilerek sildiyseniz ya da proje artık yoksa ne yapmanız gerektiğini söyler
+
 ## 2026.11.24.1409
 
 ### Değişti
