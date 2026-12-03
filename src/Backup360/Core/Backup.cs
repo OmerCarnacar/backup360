@@ -29,7 +29,7 @@ public static class BackupRunner
         }
 
         using var log = new RunLog($"Yedekleme: {job.Name}", ui, "job", job.Id, job.Name, job.Mode);
-        log.Write(RunLog.StartedBy("yedekleme işi", job.Name));
+        log.Write(RunLog.StartedBy("yedekleme işi", job.Name, TaskPlanner.LastDue(job.Schedule, DateTime.Now)));
         // Kilit bizdeyse bu işin "çalışıyor" görünen eski kaydı yarıda kesilmiş bir çalışmadır.
         Db.CloseOrphanRuns("job", job.Id);
         var runId = Db.StartRun("job", job.Id, job.Name);

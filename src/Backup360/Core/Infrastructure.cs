@@ -283,17 +283,20 @@ public sealed class RunLog : IDisposable
     /// </summary>
     public const string TriggerVariable = "BACKUP360_TRIGGER";
 
-    public static string Trigger() => Environment.GetEnvironmentVariable(TriggerVariable) switch
+    /// <param name="due">Zamanlamanın son çalışma saati. Windows kaçırılan görevi bilgisayar açılınca kendisi de
+    /// başlatır ("kaçırılırsa ilk fırsatta çalıştır"); saatinden çok sonra gelen başlatma bir telafidir.</param>
+    public static string Trigger(DateTime? due = null, DateTime? now = null) => Environment.GetEnvironmentVariable(TriggerVariable) switch
     {
         "kullanici" => $"{Environment.UserName} kullanıcısı",
         "telafi" => "kaçırılan zamanlamanın telafisi",
         "grup" => "grup çalıştırması",
+        _ when due is { } d && (now ?? DateTime.Now) - d > TimeSpan.FromMinutes(10) => "kaçırılan zamanlamanın telafisi",
         _ => "zamanlayıcı",
     };
 
     /// <summary>Çalışmanın ilk satırı: ne, nerede, kim tarafından, hangi sürümle.</summary>
-    public static string StartedBy(string what, string name) =>
-        $"\"{name}\" {what} \"{Environment.MachineName}\" üzerinde {Trigger()} tarafından başlatıldı " +
+    public static string StartedBy(string what, string name, DateTime? due = null) =>
+        $"\"{name}\" {what} \"{Environment.MachineName}\" üzerinde {Trigger(due)} tarafından başlatıldı " +
         $"(sürüm: {Backup360.AppInfo.Version}, Windows {Environment.OSVersion.Version}, {(Environment.Is64BitProcess ? "64" : "32")} bit)";
 
     /// <summary>Çalışmanın son satırı: durum, süre, boyut ve ayrıntı tek satırda.</summary>

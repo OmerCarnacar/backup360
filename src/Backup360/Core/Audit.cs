@@ -75,7 +75,7 @@ public static class BackupAudit
 
         var title = deep ? "Tam yedek denetimi" : "Hızlı yedek denetimi";
         using var log = new RunLog(title, ui, "audit", 0, title, "audit");
-        log.Write(RunLog.StartedBy("denetimi", title));
+        log.Write(RunLog.StartedBy("denetimi", title, TaskPlanner.LastDue(TaskPlanner.AuditSchedule(), DateTime.Now)));
         var runId = Db.StartRun("audit", 0, title);
         log.AttachRun(runId);
         var started = DateTime.Now;

@@ -118,6 +118,15 @@ public class BugFixTests
         try { Assert.StartsWith(Environment.UserName + " kullanıcısı", RunLog.Trigger()); }
         finally { Environment.SetEnvironmentVariable(RunLog.TriggerVariable, null); }
         Assert.Equal("zamanlayıcı", RunLog.Trigger());
+        // Windows'un kaçan görevi açılışta başlatması: saatinde gelen zamanlayıcıdır, saatler sonra gelen telafidir.
+        var due = new DateTime(2026, 12, 2, 16, 0, 0);
+        Assert.Equal("zamanlayıcı", RunLog.Trigger(due, due.AddSeconds(2)));
+        Assert.Equal("kaçırılan zamanlamanın telafisi", RunLog.Trigger(due, new DateTime(2026, 12, 3, 7, 55, 28)));
+        var daily = new Schedule { Type = "daily", Time = "16:00" };
+        Assert.Equal("kaçırılan zamanlamanın telafisi", RunLog.Trigger(TaskPlanner.LastDue(daily, new DateTime(2026, 12, 3, 7, 55, 28)), new DateTime(2026, 12, 3, 7, 55, 28)));
+        Environment.SetEnvironmentVariable(RunLog.TriggerVariable, "kullanici");
+        try { Assert.StartsWith(Environment.UserName + " kullanıcısı", RunLog.Trigger(due, due.AddHours(5))); }
+        finally { Environment.SetEnvironmentVariable(RunLog.TriggerVariable, null); }
         Assert.Null(Problems.Classify(RunLog.Summary("failed", "HATA: hedef yok", 0, DateTime.Now)));
     }
 
