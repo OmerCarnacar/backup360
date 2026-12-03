@@ -1,3 +1,8 @@
+## 2026.12.03.0920
+
+### Düzeltildi
+- Bilgisayar açılınca kaçırılan yedeği ya da denetimi Windows başlattığında günlükte ve Geçmiş'te "zamanlayıcı tarafından başlatıldı" yazıyordu. Saatinden 10 dakikadan fazla sonra başlayan çalışma artık "kaçırılan zamanlamanın telafisi" olarak görünür
+
 ## 2026.11.30.1312
 
 ### Düzeltildi
