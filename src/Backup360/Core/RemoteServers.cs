@@ -150,7 +150,7 @@ public sealed class S3Remote : Remote
         }
         finally
         {
-            try { Directory.Delete(Path.GetDirectoryName(temp)!, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            Paths.TryDeleteTree(Path.GetDirectoryName(temp)!);
         }
     }
 

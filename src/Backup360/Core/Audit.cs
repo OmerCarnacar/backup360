@@ -101,7 +101,7 @@ public static class BackupAudit
         finally
         {
             Db.FinishRun(runId, outcome.Status, outcome.Detail, outcome.Bytes);
-            try { Directory.Delete(work, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            Paths.TryDeleteTree(work);
             await Notifier.ReportAsync("Yedek denetimi", title, outcome.Status, outcome.Detail, started, outcome.Bytes, log.Write);
             // Bu denetimde yeniden görülmeyen eski denetim sorunları kapanır.
             log.Write($"Bitti: {outcome.Status}");

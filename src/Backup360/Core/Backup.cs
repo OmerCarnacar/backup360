@@ -84,7 +84,7 @@ public static class BackupRunner
         finally
         {
             Db.FinishRun(runId, outcome.Status, outcome.Detail, outcome.Bytes);
-            try { Directory.Delete(work, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            Paths.TryDeleteTree(work);
             await Notifier.ReportAsync("Yedekleme", job.Name, outcome.Status, outcome.Detail, started, outcome.Bytes, log.Write);
             log.Write(RunLog.Summary(outcome.Status, outcome.Detail, outcome.Bytes, started));
         }
@@ -582,7 +582,7 @@ public static class BackupRunner
         }
         finally
         {
-            if (stage != null) try { Directory.Delete(stage, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            if (stage != null) Paths.TryDeleteTree(stage);
         }
     }
 

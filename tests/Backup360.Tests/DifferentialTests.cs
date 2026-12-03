@@ -187,6 +187,77 @@ public class DifferentialTests
     }
 
     [Fact]
+    public async Task Read_only_files_like_git_objects_leave_no_temporary_folders_behind()
+    {
+        using var s = new Sandbox();
+        var local = Path.Combine(s.Root, "Yerel");
+        var root = Path.Combine(s.Root, "Projeler");
+        var objects = Directory.CreateDirectory(Path.Combine(root, "P1", ".git", "objects", "ab")).FullName;
+        File.WriteAllText(Path.Combine(root, "P1", "a.txt"), "1");
+        var job = DailyJob(s, root, local);
+        Db.Save(job);
+        Db.SetSetting("work_dir", Path.Combine(s.Root, "Gecici"));
+        var work = Path.Combine(s.Root, "Gecici", "_calisma");
+        Assert.Equal("success", (await BackupRunner.RunAsync(job.Id, null, default)).Status);
+
+        // Git nesneleri salt okunurdur; fark yedeği onları geçici klasöre kopyalar.
+        await Task.Delay(1100);
+        var obj = Path.Combine(objects, "cdef");
+        File.WriteAllText(obj, "nesne");
+        File.SetAttributes(obj, FileAttributes.ReadOnly);
+        Assert.Equal("success", (await BackupRunner.RunAsync(job.Id, null, default)).Status);
+        Assert.Contains(Rel(local), f => f.Contains("_FARK-"));
+        Assert.Empty(Directory.GetDirectories(work));
+
+        // Eski sürümün bıraktığı kalıntı, sonraki çalışmada süpürülür; silinemeyen biri ötekileri durdurmaz.
+        foreach (var name in new[] { "eski1", "eski2" })
+        {
+            var leftover = Directory.CreateDirectory(Path.Combine(work, name, "fark-1", ".git")).FullName;
+            File.WriteAllText(Path.Combine(leftover, "x"), "x");
+            File.SetAttributes(Path.Combine(leftover, "x"), FileAttributes.ReadOnly);
+            foreach (var e in new DirectoryInfo(Path.Combine(work, name)).EnumerateFileSystemInfos("*", SearchOption.AllDirectories).Append(new DirectoryInfo(Path.Combine(work, name))))
+                e.LastWriteTimeUtc = DateTime.UtcNow.AddDays(-1);
+        }
+        Assert.Equal(2, WorkFolder.SweepStale(work, TimeSpan.FromHours(6)));
+        Assert.Empty(Directory.GetDirectories(work));
+    }
+
+    [Fact]
+    public void Restoring_a_differential_over_read_only_files_and_local_target_deletes_work()
+    {
+        using var s = new Sandbox();
+        var dest = Directory.CreateDirectory(Path.Combine(s.Root, "hedef", "P1")).FullName;
+        var changed = Path.Combine(dest, "degisen.txt");
+        var gone = Path.Combine(dest, "silinen.txt");
+        var goneDir = Directory.CreateDirectory(Path.Combine(dest, ".git", "objects")).FullName;
+        foreach (var f in new[] { changed, gone, Path.Combine(goneDir, "o") })
+        {
+            File.WriteAllText(f, "eski");
+            File.SetAttributes(f, FileAttributes.ReadOnly);
+        }
+        var diff = Directory.CreateDirectory(Path.Combine(s.Root, "fark")).FullName;
+        File.WriteAllText(Path.Combine(diff, "degisen.txt"), "yeni");
+        File.WriteAllLines(Path.Combine(diff, Differential.MarkerFile), new[] { "tam=20261118-160000", "silinen=silinen.txt", "silinen=.git" });
+
+        Assert.Equal((1, 2), Differential.Apply(diff, dest));
+        Assert.Equal("yeni", File.ReadAllText(changed));
+        Assert.False(File.Exists(gone));
+        Assert.False(Directory.Exists(Path.Combine(dest, ".git")));
+
+        // Yerel hedefte salt okunur dosya içeren eski klasör ve dosya da silinir.
+        var target = Directory.CreateDirectory(Path.Combine(s.Root, "yerel-hedef", "2026-11-18", "P1")).FullName;
+        File.WriteAllText(Path.Combine(target, "ro"), "x");
+        File.SetAttributes(Path.Combine(target, "ro"), FileAttributes.ReadOnly);
+        Paths.DeleteTree(Path.GetDirectoryName(target)!);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(target)));
+        var file = Path.Combine(s.Root, "tek.zip");
+        File.WriteAllText(file, "x");
+        File.SetAttributes(file, FileAttributes.ReadOnly);
+        Paths.DeleteFile(file);
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
     public void Option_is_off_by_default_and_only_for_compressed_backups()
     {
         Assert.False(new Job().Differential);

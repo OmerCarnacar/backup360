@@ -227,7 +227,7 @@ public static class Differential
             if (string.Equals(file, marker, StringComparison.OrdinalIgnoreCase)) continue;
             var target = Path.Combine(root, Path.GetRelativePath(diffDir, file));
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(file, target, true);
+            Paths.CopyOver(file, target);
             written++;
         }
         var removed = 0;
@@ -235,8 +235,8 @@ public static class Differential
         {
             var full = Path.GetFullPath(Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar)));
             if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
-            if (File.Exists(full)) { File.Delete(full); removed++; }
-            else if (Directory.Exists(full)) { Directory.Delete(full, true); removed++; }
+            if (File.Exists(full)) { Paths.DeleteFile(full); removed++; }
+            else if (Directory.Exists(full)) { Paths.DeleteTree(full); removed++; }
         }
         return (written, removed);
     }

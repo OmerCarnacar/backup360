@@ -144,7 +144,7 @@ public static class RestoreEngine
             await Archiver.ExtractAsync(format, local, destination, password, ct, percent);
             return destination;
         }
-        finally { try { Directory.Delete(work, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
+        finally { Paths.TryDeleteTree(work); }
     }
 
     private static async Task<string> ExtractDumpAsync(RestorePoint p, string folder, Action<string> log, Action<int>? percent, CancellationToken ct)
@@ -181,7 +181,7 @@ public static class RestoreEngine
                 await MsSql.RestoreAsNewAsync(job, files, newName, percent, ct);
                 log("DBCC CHECKDB temiz.");
             }
-            finally { try { Directory.Delete(root, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
+            finally { Paths.TryDeleteTree(root); }
             return;
         }
 
@@ -199,6 +199,6 @@ public static class RestoreEngine
                 default: throw new InvalidOperationException("Bu veritabanı türü dosya olarak geri yüklenir.");
             }
         }
-        finally { try { Directory.Delete(work, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
+        finally { Paths.TryDeleteTree(work); }
     }
 }

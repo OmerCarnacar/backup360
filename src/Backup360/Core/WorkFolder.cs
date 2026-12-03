@@ -3,6 +3,52 @@ using System.Text.RegularExpressions;
 
 namespace Backup360.Core;
 
+/// <summary>
+/// Salt okunur dosyaları da silebilen silme. Directory.Delete ve File.Delete salt okunur dosyada (örneğin
+/// .git/objects altındakiler) durur; bu yüzden geçici klasörler yarım kalır ve yerel hedefte eski yedek silinemezdi.
+/// </summary>
+public static class Paths
+{
+    private static readonly EnumerationOptions Everything = new() { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
+
+    public static void DeleteFile(string file)
+    {
+        try { File.Delete(file); }
+        catch (UnauthorizedAccessException) when (File.Exists(file) && File.GetAttributes(file).HasFlag(FileAttributes.ReadOnly))
+        {
+            File.SetAttributes(file, File.GetAttributes(file) & ~FileAttributes.ReadOnly);
+            File.Delete(file);
+        }
+    }
+
+    public static void DeleteTree(string dir)
+    {
+        if (!Directory.Exists(dir)) return;
+        try { Directory.Delete(dir, true); return; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        // Bağlantı (junction/symlink) içine girilmez: bağlantının kendisi silinir, gösterdiği yere dokunulmaz.
+        var info = new DirectoryInfo(dir);
+        foreach (var entry in info.EnumerateFileSystemInfos("*", Everything).Append(info))
+            if (entry.Attributes.HasFlag(FileAttributes.ReadOnly)) entry.Attributes &= ~FileAttributes.ReadOnly;
+        Directory.Delete(dir, true);
+    }
+
+    /// <summary>Geçici klasör temizliği: silinemezse çalışmayı bozmaz.</summary>
+    public static void TryDeleteTree(string dir)
+    {
+        try { DeleteTree(dir); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Var olan salt okunur dosyanın üzerine yazar.</summary>
+    public static void CopyOver(string source, string target)
+    {
+        if (File.Exists(target) && File.GetAttributes(target).HasFlag(FileAttributes.ReadOnly))
+            File.SetAttributes(target, File.GetAttributes(target) & ~FileAttributes.ReadOnly);
+        File.Copy(source, target, true);
+    }
+}
+
 /// <summary>Work: geçici dosyalar. Store: işin sıkıştırılmış yedeklerinin yerel kopyaları (kapalıysa null).</summary>
 public sealed record WorkSpace(string Work, string? Store);
 
@@ -40,18 +86,21 @@ public static class WorkFolder
     public static int SweepStale(string workRoot, TimeSpan age)
     {
         var removed = 0;
-        try
+        DirectoryInfo[] dirs;
+        try { dirs = Directory.Exists(workRoot) ? new DirectoryInfo(workRoot).GetDirectories() : Array.Empty<DirectoryInfo>(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 0; }
+        // Her klasör ayrı denenir: silinemeyen biri ötekilerin temizlenmesini engellemez.
+        foreach (var dir in dirs)
         {
-            if (!Directory.Exists(workRoot)) return 0;
-            foreach (var dir in new DirectoryInfo(workRoot).GetDirectories())
+            try
             {
                 var newest = dir.EnumerateFileSystemInfos("*", SearchOption.AllDirectories).Select(e => e.LastWriteTimeUtc).Append(dir.LastWriteTimeUtc).Max();
                 if (DateTime.UtcNow - newest < age) continue;
-                dir.Delete(true);
+                Paths.DeleteTree(dir.FullName);
                 removed++;
             }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return removed;
     }
     private static string SystemWork() => NewDirectory(Path.Combine(Path.GetTempPath(), "Backup360"));

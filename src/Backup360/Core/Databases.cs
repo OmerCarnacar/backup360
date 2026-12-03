@@ -372,7 +372,7 @@ public static class MySqlEngine
             return text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Where(n => !SystemDbs.Contains(n, StringComparer.OrdinalIgnoreCase)).OrderBy(n => n).ToList();
         }
-        finally { Directory.Delete(work, true); }
+        finally { Paths.TryDeleteTree(work); }
     }
 
     /// <summary>Dökümü yeni veritabanı adına yönlendirip yükler.</summary>

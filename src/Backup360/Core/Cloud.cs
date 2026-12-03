@@ -348,7 +348,7 @@ public static class Cloud
 
         public async ValueTask DisposeAsync()
         {
-            try { Directory.Delete(_temp, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            Paths.TryDeleteTree(_temp);
             await remote.DisposeAsync();
         }
     }
@@ -714,7 +714,7 @@ public static class Cloud
         }
         finally
         {
-            try { Directory.Delete(dir, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            Paths.TryDeleteTree(dir);
         }
     }
 

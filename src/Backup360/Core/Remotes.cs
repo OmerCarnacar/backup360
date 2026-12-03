@@ -321,8 +321,8 @@ public sealed class LocalRemote(string root) : Remote
     public override Task DeleteAsync(string path, bool isDir, CancellationToken ct)
     {
         var full = Full(path);
-        if (isDir) { if (Directory.Exists(full)) Directory.Delete(full, true); }
-        else File.Delete(full);
+        if (isDir) Paths.DeleteTree(full);
+        else Paths.DeleteFile(full);
         return Task.CompletedTask;
     }
 
