@@ -1,3 +1,10 @@
+## 2026.12.03.0929
+
+### Düzeltildi
+- **Geçici klasörde biriken dosyalar:** Fark yedeği, `.git` nesneleri gibi salt okunur dosyaları geçici klasöre kopyalıyor; iş bitince bunlar silinemediği için her çalışmanın geçici klasörü geride kalıyordu. Artık silinir; önceki sürümlerin bıraktığı kalıntılar da ilk yedekte kendiliğinden temizlenir
+- Fark yedeğinden geri yüklemede salt okunur dosyanın üzerine yazılamıyor ya da silinmesi gereken salt okunur dosya silinemiyordu
+- Yerel klasör hedefinde, içinde salt okunur dosya olan eski yedek klasörü silinemiyordu
+
 ## 2026.12.03.0920
 
 ### Düzeltildi
