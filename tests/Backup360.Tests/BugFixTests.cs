@@ -279,4 +279,17 @@ public class BugFixTests
         var last = new[] { Path.Combine(project, "alt", "a.txt"), Path.Combine(project, "b.txt") }.Max(File.GetLastWriteTime);
         Assert.Equal($"2|8|{last.Ticks}", Db.GetFingerprint(job.Id, "Proje"));
     }
+
+    [Fact]
+    public async Task Database_briefly_held_by_another_archiver_does_not_fail_the_run()
+    {
+        using var s = new Sandbox();
+        Db.SetSetting("hazir", "1");
+        // Başka bir yedekleme aracı (ör. 7-Zip) veritabanı dosyasını yazmaya kapalı açıp birkaç saniye okur.
+        var held = new FileStream(AppPaths.Database, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var release = Task.Run(async () => { await Task.Delay(3000); held.Dispose(); });
+        Db.SetSetting("yazildi", "1");
+        await release;
+        Assert.Equal("1", Db.GetSetting("yazildi"));
+    }
 }

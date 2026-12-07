@@ -100,10 +100,23 @@ public static class Db
     {
         // Havuzlama kapalı ve WAL yok: veritabanı her zaman tek dosyadır, kopyalanıp taşınabilir.
         var cs = new SqliteConnectionStringBuilder { DataSource = AppPaths.Database, Pooling = false, DefaultTimeout = 30 }.ToString();
-        var c = new SqliteConnection(cs);
-        c.Open();
-        return c;
+        var waited = TimeSpan.Zero;
+        for (var attempt = 1; ; attempt++)
+        {
+            var c = new SqliteConnection(cs);
+            c.Open();
+            // Dosyayı başka bir araç (ör. klasörü sıkıştıran 7-Zip) yazmaya kapalı tutarken SQLite sessizce salt okunur açar;
+            // o bağlantıyla yapılan her yazma "readonly database" hatası verir. Araç dosyayı bırakana kadar yeniden denenir.
+            if (SQLitePCL.raw.sqlite3_db_readonly(c.Handle, "main") != 1 || waited >= HeldTimeout) return c;
+            c.Dispose();
+            var pause = TimeSpan.FromMilliseconds(Math.Min(2000, 250 * attempt));
+            Thread.Sleep(pause);
+            waited += pause;
+        }
     }
+
+    /// <summary>Veritabanı dosyası başka bir süreçte yazmaya kapalıyken en çok bu kadar beklenir.</summary>
+    private static readonly TimeSpan HeldTimeout = TimeSpan.FromMinutes(2);
 
     public static void Init()
     {
