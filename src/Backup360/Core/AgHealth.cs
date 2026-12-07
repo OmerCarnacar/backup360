@@ -69,6 +69,15 @@ public static class AgHealth
         return groups.Count == 0 ? null : new AgSnapshot(j.DbServer, groups, replicas, databases);
     }
 
+    /// <summary>Bu sunucudaki (yerel) replikada veritabanının uygulanmayı bekleyen günlüğü (KB); Always On'da değilse null.</summary>
+    public static async Task<long?> LocalRedoQueueKbAsync(Job j, string database, CancellationToken ct)
+    {
+        await using var c = await MsSql.OpenAsync(j, ct);
+        await using var cmd = new SqlCommand("SELECT TOP 1 ISNULL(redo_queue_size, 0) FROM sys.dm_hadr_database_replica_states WHERE is_local = 1 AND database_id = DB_ID(@n)", c);
+        cmd.Parameters.AddWithValue("@n", database);
+        return await cmd.ExecuteScalarAsync(ct) is long kb ? kb : null;
+    }
+
     /// <summary>Anlık durumdaki sorunlar; boşsa her şey sağlıklıdır.</summary>
     public static List<AgIssue> Evaluate(AgSnapshot s)
     {

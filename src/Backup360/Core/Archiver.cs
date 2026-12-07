@@ -34,7 +34,7 @@ public static class Formats
     public static bool IsAvailable(FormatDef f) => f.Engine != Engine.Rar || Tools.Rar() != null;
 }
 
-public sealed record ArchiveRequest(IReadOnlyList<string> Sources, IReadOnlyList<string> Excludes, string OutputBase, int Level, string? Password);
+public sealed record ArchiveRequest(IReadOnlyList<string> Sources, IReadOnlyList<string> Excludes, string OutputBase, int Level, string? Password, bool LowImpact = false);
 
 public sealed record ArchiveResult(string Path, bool HadWarnings);
 
@@ -103,6 +103,27 @@ public static class Archiver
         _ => f.SevenZipType is "7z" or "xz" ? new[] { "-mmt=1", "-md=16m" } : new[] { "-mmt=1" },
     };
 
+    /// <summary>Düşük etki modunda sıkıştırmanın kullanacağı en çok iş parçacığı: çekirdeklerin yarısı.</summary>
+    public static int LowImpactThreads => Math.Max(1, Environment.ProcessorCount / 2);
+
+    /// <summary>
+    /// Düşük etki modunda sıkıştırıcı normalin altında öncelikle çalışır: makine boştayken tam hızla
+    /// sürer, SQL Server ya da kullanıcı işlemci istediğinde geri çekilir.
+    /// </summary>
+    public static ProcessPriorityClass? Priority(bool lowImpact) => lowImpact ? ProcessPriorityClass.BelowNormal : null;
+
+    /// <summary>Bellek basamağının argümanları; düşük etki modunda iş parçacığı sayısı çekirdeklerin yarısıyla sınırlanır.</summary>
+    public static IReadOnlyList<string> CompressionArgs(FormatDef f, int rung, bool lowImpact)
+    {
+        var args = MemoryArgs(f, rung).ToList();
+        if (!lowImpact || !f.Level) return args;
+        var cap = LowImpactThreads;
+        var index = args.FindIndex(a => a.StartsWith("-mmt=", StringComparison.Ordinal));
+        if (index < 0) args.Insert(0, "-mmt=" + cap);
+        else if (int.Parse(args[index][5..], System.Globalization.CultureInfo.InvariantCulture) > cap) args[index] = "-mmt=" + cap;
+        return args;
+    }
+
     public static bool IsMemoryError(string message) =>
         message.Contains("Can't allocate", StringComparison.OrdinalIgnoreCase) || message.Contains("(kod 8)", StringComparison.Ordinal);
 
@@ -145,7 +166,7 @@ public static class Archiver
         var args = new List<string> { "a", "-t" + f.SevenZipType, "-bsp1" };
         args.AddRange(Common);
         if (f.Level) args.Add("-mx=" + req.Level);
-        args.AddRange(MemoryArgs(f, rung));
+        args.AddRange(CompressionArgs(f, rung, req.LowImpact));
         if (req.Password != null)
         {
             args.Add("-p" + req.Password);
@@ -155,7 +176,7 @@ public static class Archiver
         args.AddRange(ExcludeArgs(req));
         args.Add(output);
         args.Add("@" + list);
-        var (code, text) = await Proc.RunAsync(SevenZ, args, null, ct, percent);
+        var (code, text) = await Proc.RunAsync(SevenZ, args, null, ct, percent, priority: Priority(req.LowImpact));
         var real = ReportWarnings(code, text, log);
         return Check(code, "7-Zip", text) && real;
     }
@@ -254,7 +275,7 @@ public static class Archiver
         args.Add("dummy.tar");
         args.Add("@" + list);
 
-        using var tar = Proc.Start(SevenZ, args);
+        using var tar = Proc.Start(SevenZ, args, priority: Priority(req.LowImpact));
         using var reg = ct.Register(() => Proc.TryKill(tar));
         var messages = new StringBuilder();
         var stderr = Proc.PumpAsync(tar.StandardError, messages, null, percent);
@@ -278,10 +299,10 @@ public static class Archiver
         var args = new List<string> { "a", "-t" + f.SevenZipType, "-bd", "-si" + Path.GetFileNameWithoutExtension(output) };
         args.AddRange(Common);
         args.Add("-mx=" + req.Level);
-        args.AddRange(MemoryArgs(f, rung));
+        args.AddRange(CompressionArgs(f, rung, req.LowImpact));
         args.Add(output);
 
-        using var p = Proc.Start(SevenZ, args, pipeIn: true);
+        using var p = Proc.Start(SevenZ, args, pipeIn: true, priority: Priority(req.LowImpact));
         using var reg = ct.Register(() => Proc.TryKill(p));
         var stdout = p.StandardOutput.ReadToEndAsync(CancellationToken.None);
         var stderr = p.StandardError.ReadToEndAsync(CancellationToken.None);
@@ -315,7 +336,7 @@ public static class Archiver
         args.AddRange(req.Excludes.Select(x => "-x" + x));
         args.Add(output);
         args.Add("@" + list);
-        var (code, text) = await Proc.RunAsync(Tools.Require(Tools.Rar(), "WinRAR"), args, null, ct);
+        var (code, text) = await Proc.RunAsync(Tools.Require(Tools.Rar(), "WinRAR"), args, null, ct, priority: Priority(req.LowImpact));
         if (code == 1) log?.Invoke("  uyarı: WinRAR bazı dosyaları alamadı: " + LastLines(text));
         if (code >= 2) throw new IOException($"WinRAR hata verdi (kod {code}): {LastLines(text)}");
         return code == 1;
@@ -361,7 +382,7 @@ public static class Archiver
     }
 
     /// <summary>Arşivin baştan sona okunabildiğini doğrular; bozuk arşiv buluta gönderilmez.</summary>
-    public static async Task VerifyAsync(FormatDef f, string path, string? password, CancellationToken ct, Action<int>? percent = null)
+    public static async Task VerifyAsync(FormatDef f, string path, string? password, CancellationToken ct, Action<int>? percent = null, bool lowImpact = false)
     {
         switch (f.Engine)
         {
@@ -373,7 +394,7 @@ public static class Archiver
                 var args = new List<string> { "t", "-idq" };
                 args.Add(password != null ? "-p" + password : "-p-");
                 args.Add(path);
-                var (code, text) = await Proc.RunAsync(Tools.Require(Tools.Rar(), "WinRAR"), args, null, ct);
+                var (code, text) = await Proc.RunAsync(Tools.Require(Tools.Rar(), "WinRAR"), args, null, ct, priority: Priority(lowImpact));
                 if (code != 0) throw new IOException($"Arşiv doğrulanamadı (kod {code}): {LastLines(text)}");
                 return;
             }
@@ -382,7 +403,7 @@ public static class Archiver
                 var args = new List<string> { "t", "-bsp1", "-sccUTF-8" };
                 if (password != null) args.Add("-p" + password);
                 args.Add(path);
-                var (code, text) = await Proc.RunAsync(SevenZ, args, null, ct, percent);
+                var (code, text) = await Proc.RunAsync(SevenZ, args, null, ct, percent, priority: Priority(lowImpact));
                 if (code != 0) throw new IOException($"Arşiv doğrulanamadı (kod {code}): {LastLines(text)}");
                 return;
             }

@@ -46,6 +46,7 @@ public partial class JobEditorWindow
         Level.Value = Math.Clamp(job.Level, 1, 9);
         UsePassword.IsChecked = job.PasswordEnc != null;
         Password.PlaceholderText = job.PasswordEnc != null ? "Değiştirmek için yazın" : "Parola";
+        LowImpact.IsChecked = job.LowImpact;
 
         for (var i = 0; i < targets.Count; i++)
             Targets.Children.Add(new CheckBox { Content = new TextBlock { Text = $"{targets[i].Name}  ({targets[i].TypeLabel})" }, Tag = targets[i].Name, IsChecked = job.Id == 0 ? i == 0 : job.Targets.Contains(targets[i].Name), Margin = new Thickness(0, 2, 0, 2) });
@@ -311,6 +312,7 @@ public partial class JobEditorWindow
             _job.Excludes = Excludes.Text.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             _job.Formats = Formats.Children.OfType<CheckBox>().Where(c => c.IsChecked == true).Select(c => (string)c.Tag).ToList();
             _job.Level = (int)Level.Value;
+            _job.LowImpact = LowImpact.IsChecked == true;
             if (UsePassword.IsChecked != true) _job.PasswordEnc = null;
             else if (Password.Password.Length > 0) _job.PasswordEnc = Secrets.Protect(Password.Password);
             else if (_job.PasswordEnc == null) throw new ArgumentException("Parolayı yazın veya parola seçeneğini kapatın.");

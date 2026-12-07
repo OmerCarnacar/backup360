@@ -74,6 +74,8 @@ public sealed class Job
     public Schedule Schedule { get; set; } = new();
     /// <summary>Yedek gecikti alarmı: 0 = zamanlamaya göre otomatik, &gt;0 = bu kadar saat başarılı yedek yoksa, &lt;0 = kapalı.</summary>
     public int AlertHours { get; set; }
+    /// <summary>Düşük etki modu: 7-Zip düşük öncelikle ve çekirdeklerin yarısıyla çalışır, SQL Server yedeği sunucuda sıkıştırılır.</summary>
+    public bool LowImpact { get; set; }
 }
 
 public sealed class MoveRule

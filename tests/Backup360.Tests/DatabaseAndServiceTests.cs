@@ -255,6 +255,34 @@ public class DatabaseTests
     }
 
     [Fact]
+    public async Task Low_impact_sql_job_runs_and_explains_express_has_no_backup_compression()
+    {
+        using var s = new Sandbox();
+        var name = "b360_" + Guid.NewGuid().ToString("N")[..8];
+        var bak = Directory.CreateDirectory(Path.Combine(s.Root, "bak")).FullName;
+        var files = Directory.CreateDirectory(Path.Combine(s.Root, "mdf")).FullName;
+        await Sql($"CREATE DATABASE [{name}] ON (NAME=d, FILENAME='{files}\\{name}.mdf') LOG ON (NAME=l, FILENAME='{files}\\{name}.ldf')");
+        try
+        {
+            await Sql("CREATE TABLE t(a char(4000)); INSERT t VALUES ('x'),('y')", name);
+            var job = DbJob("Dusuk", "mssql");
+            job.DbServer = LocalDb;
+            job.DbNames = new() { name };
+            job.DbBackupDir = bak;
+            job.LowImpact = true;
+            Db.Save(job);
+            Assert.False(await MsSql.SupportsCompressionAsync(job, default));   // LocalDB bir Express sürümüdür.
+            var lines = new List<string>();
+            var r = await BackupRunner.RunAsync(job.Id, l => { lock (lines) lines.Add(l); }, default);
+            Assert.True(r.Status == "success", r.Detail);
+            lock (lines) Assert.Contains(lines, l => l.Contains("Düşük etki modu") && l.Contains("Express"));
+            Assert.Single(Directory.GetFiles(s.Cloud1, $"{name}_FULL_*.7z", SearchOption.AllDirectories));
+            Assert.True(Db.GetJob(job.Id)!.LowImpact);
+        }
+        finally { await Drop(name); }
+    }
+
+    [Fact]
     public async Task Security_notes_flag_sa_without_changing_server()
     {
         var job = DbJob("Guv", "mssql");

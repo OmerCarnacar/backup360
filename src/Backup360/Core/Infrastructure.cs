@@ -55,7 +55,7 @@ public static class Tools
 
 public static class Proc
 {
-    public static Process Start(string exe, IEnumerable<string> args, bool pipeIn = false, IDictionary<string, string>? env = null)
+    public static Process Start(string exe, IEnumerable<string> args, bool pipeIn = false, IDictionary<string, string>? env = null, ProcessPriorityClass? priority = null)
     {
         var psi = new ProcessStartInfo(exe)
         {
@@ -70,7 +70,13 @@ public static class Proc
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         if (env != null) foreach (var (k, v) in env) psi.Environment[k] = v;
-        return Process.Start(psi) ?? throw new InvalidOperationException($"{Path.GetFileName(exe)} başlatılamadı.");
+        var p = Process.Start(psi) ?? throw new InvalidOperationException($"{Path.GetFileName(exe)} başlatılamadı.");
+        if (priority is { } level)
+        {
+            // Öncelik verilemezse (süreç hemen bittiyse ya da yetki yoksa) iş normal öncelikle sürer.
+            try { p.PriorityClass = level; } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
+        }
+        return p;
     }
 
     public static void TryKill(Process p)
@@ -122,9 +128,9 @@ public static class Proc
     }
 
     /// <summary>Komutu çalıştırır, çıktısını satır satır toplar. İptalde süreci öldürür.</summary>
-    public static async Task<(int Code, string Output)> RunAsync(string exe, IEnumerable<string> args, Action<string>? log, CancellationToken ct, Action<int>? percent = null, IDictionary<string, string>? env = null)
+    public static async Task<(int Code, string Output)> RunAsync(string exe, IEnumerable<string> args, Action<string>? log, CancellationToken ct, Action<int>? percent = null, IDictionary<string, string>? env = null, ProcessPriorityClass? priority = null)
     {
-        using var p = Start(exe, args, env: env);
+        using var p = Start(exe, args, env: env, priority: priority);
         using var reg = ct.Register(() => TryKill(p));
         var sb = new StringBuilder();
         await Task.WhenAll(PumpAsync(p.StandardOutput, sb, log, percent), PumpAsync(p.StandardError, sb, log, percent));

@@ -189,15 +189,35 @@ public static class MsSql
         catch (SqlException) { }   // Yüzde bilgisi yoksa yedek yine sürer; pano kayan çubuk gösterir.
     }
 
-    public static Task BackupAsync(Job j, DbInfo db, string type, bool copyOnly, string path, Action<int>? percent, CancellationToken ct)
+    public static Task BackupAsync(Job j, DbInfo db, string type, bool copyOnly, string path, Action<int>? percent, CancellationToken ct, bool compress = false)
     {
         var kind = type == "log" ? "LOG" : "DATABASE";
+        return RunWithProgressAsync(j, $"BACKUP {kind} {Quote(db.Name)} TO DISK = @p WITH {string.Join(", ", BackupOptions(type, copyOnly, compress))}", path, percent, ct);
+    }
+
+    /// <summary>
+    /// Normalde sunucu tarafında sıkıştırılmaz: asıl sıkıştırmayı arşiv formatı en yüksek oranla yapar. Düşük etki
+    /// modunda COMPRESSION açılır: SQL Server diske birkaç kat az yazar, arşivleyici de daha az veri okur.
+    /// </summary>
+    public static List<string> BackupOptions(string type, bool copyOnly, bool compress)
+    {
         var options = new List<string> { "INIT", "FORMAT", "CHECKSUM" };
         if (type == "diff") options.Add("DIFFERENTIAL");
         if (copyOnly) options.Add("COPY_ONLY");
-        // Sunucu tarafında sıkıştırılmaz: asıl sıkıştırmayı seçilen arşiv formatı en yüksek oranla yapar.
-        return RunWithProgressAsync(j, $"BACKUP {kind} {Quote(db.Name)} TO DISK = @p WITH {string.Join(", ", options)}", path, percent, ct);
+        if (compress) options.Add("COMPRESSION");
+        return options;
     }
+
+    /// <summary>Yedek sıkıştırması Express (ve LocalDB) dışındaki sürümlerde vardır.</summary>
+    public static async Task<bool> SupportsCompressionAsync(Job j, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(j, ct);
+        await using var cmd = new SqlCommand("SELECT CAST(SERVERPROPERTY('EngineEdition') AS int)", c);
+        return SupportsCompression(Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)));
+    }
+
+    /// <summary>EngineEdition 4 = Express; diğer sürümler (Standard, Enterprise, Developer, bulut) sıkıştırır.</summary>
+    public static bool SupportsCompression(int engineEdition) => engineEdition != 4;
 
     /// <summary>
     /// Yedeğin gerçekten açıldığını kanıtlar: geçici veritabanına geri yükler, DBCC CHECKDB çalıştırır ve siler.

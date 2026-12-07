@@ -538,7 +538,7 @@ public static class BackupRunner
     private static async Task CompressItemAsync(ItemRun run, Item item, CancellationToken ct)
     {
         var (job, log) = (run.Job, run.Log);
-        var request = new ArchiveRequest(item.Paths, job.Excludes, Path.Combine(run.Work, $"{item.Name}_{run.Stamp}"), job.Level, run.Password);
+        var request = new ArchiveRequest(item.Paths, job.Excludes, Path.Combine(run.Work, $"{item.Name}_{run.Stamp}"), job.Level, run.Password, job.LowImpact);
         var tracker = new ItemTracker(job, item, job.Formats.Count);
         string? stage = null;
         try
@@ -564,7 +564,7 @@ public static class BackupRunner
                         return;
                     }
                     request = new ArchiveRequest(Directory.GetFileSystemEntries(stage), Array.Empty<string>(),
-                        Path.Combine(run.Work, $"{Differential.DiffName(item.Name, snapshot!.BaseStamp)}_{run.Stamp}"), job.Level, run.Password);
+                        Path.Combine(run.Work, $"{Differential.DiffName(item.Name, snapshot!.BaseStamp)}_{run.Stamp}"), job.Level, run.Password, job.LowImpact);
                     log.Write($"[{item.Name}] fark yedeği ({snapshot.Created:dd.MM.yyyy HH:mm} tam yedeğine göre): {plan.Changed} yeni/değişen, {plan.Deleted} silinen dosya");
                 }
                 else
@@ -634,7 +634,7 @@ public static class BackupRunner
                 var size = new FileInfo(file).Length;
                 run.Board.Show(p.Label, "verify");
                 log.Write($"[{p.Label}] doğrulanıyor ({size / 1048576.0:0.0} MB)...");
-                try { await Archiver.VerifyAsync(p.Format, file, run.Password, ct, percent => run.Board.Show(p.Label, "verify", percent)); }
+                try { await Archiver.VerifyAsync(p.Format, file, run.Password, ct, percent => run.Board.Show(p.Label, "verify", percent), run.Job.LowImpact); }
                 catch (Exception e) when (e is not OperationCanceledException) { throw new BackupCorruptException($"Arşiv bozuk, gönderilmedi: {e.Message}", e); }
                 if (run.LocalFolder != null)
                 {
@@ -695,6 +695,30 @@ public static class BackupRunner
         }
     }
 
+    /// <summary>
+    /// İkincil replikada yedek, günlüğün uygulanmasını (redo) yavaşlatabilir. Yedekten hemen sonra kuyruk
+    /// günlüğe yazılır; eşiği aşarsa uyarıdır: yük devretme gecikir, bir sonraki yedek daha eski veri içerir.
+    /// </summary>
+    private static async Task<bool> ReportRedoAsync(Job job, string database, RunLog log, CancellationToken ct)
+    {
+        try
+        {
+            if (await AgHealth.LocalRedoQueueKbAsync(job, database, ct) is not { } kb) return false;
+            if (kb < AgHealth.RedoQueueWarnKb)
+            {
+                log.Write($"  {database}: yedek sonrası uygulanmayı bekleyen günlük {AgHealth.Mb(kb)}, replika yetişiyor.");
+                return false;
+            }
+            log.Write($"  uyarı: {database}: yedek sonrası uygulanmayı bekleyen günlük {AgHealth.Mb(kb)}. Yedek bu replikayı yavaşlatıyor; tam yedeği daha sakin bir saate alın.");
+            return true;
+        }
+        catch (Exception e) when (e is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            log.Write($"  not: {database}: yineleme kuyruğu okunamadı: {e.Message}");
+            return false;
+        }
+    }
+
     private static async Task<Outcome> DatabaseAsync(Job job, WorkSpace space, RunLog log, CancellationToken ct)
     {
         var (work, runFolder) = (space.Work, WorkFolder.RunFolder());
@@ -708,7 +732,7 @@ public static class BackupRunner
         Stage(log, "scan", "Veritabanları listeleniyor");
         var plan = new List<(string Name, Func<Task<(string File, bool Remote)>> Produce)>();
         var warnings = false;
-        var restoreSkipped = false;
+        var restoreSkipped = false;   // çalışma sırasında doğan uyarı: geri yükleme sınavı yapılamadı ya da replika geride kaldı
         var preErrors = new List<string>();
 
         void Note(DecisionKind kind, string db, string reason)
@@ -729,6 +753,13 @@ public static class BackupRunner
                         preErrors.Add($"{missing}: veritabanı sunucuda bulunamadı");
                 var dir = await MsSql.BackupFolderAsync(job, ct);
                 if (chosen.Any(d => d.InAg)) warnings |= await CheckAlwaysOnAsync(job, log, ct);
+                var compress = false;
+                if (job.LowImpact)
+                {
+                    compress = await MsSql.SupportsCompressionAsync(job, ct);
+                    log.Write($"  Düşük etki modu: sıkıştırma düşük öncelikle, en çok {Archiver.LowImpactThreads} çekirdekle" +
+                        (compress ? "; SQL Server yedeği sunucuda sıkıştırılıyor." : "; bu SQL Server sürümü (Express) yedek sıkıştırmayı desteklemiyor, sunucuda sıkıştırılmadan alınıyor."));
+                }
                 foreach (var db in chosen)
                 {
                     var decision = AlwaysOn.Decide(db, job.DbType, job.DbAgPolicy, job.DbCopyOnly);
@@ -742,7 +773,8 @@ public static class BackupRunner
                         log.Write($"[{db.Name}] SQL Server yedeği alınıyor ({job.DbType})...");
                         try
                         {
-                            await MsSql.BackupAsync(job, db, job.DbType, decision.CopyOnly, path, p => log.Update(l => l.Percent = p), ct);
+                            await MsSql.BackupAsync(job, db, job.DbType, decision.CopyOnly, path, p => log.Update(l => l.Percent = p), ct, compress);
+                            if (job.LowImpact && db.Role == "SECONDARY" && await ReportRedoAsync(job, db.Name, log, ct)) restoreSkipped = true;
                             Stage(log, "sqlverify", db.Name);
                             log.Write($"[{db.Name}] RESTORE VERIFYONLY...");
                             await MsSql.VerifyAsync(job, path, p => log.Update(l => l.Percent = p), ct);

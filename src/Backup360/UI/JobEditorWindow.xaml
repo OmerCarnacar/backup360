@@ -85,6 +85,9 @@
                         <Slider x:Name="Level" Minimum="1" Maximum="9" IsSnapToTickEnabled="True" TickFrequency="1" TickPlacement="BottomRight" ValueChanged="Level_Changed" />
                         <CheckBox x:Name="UsePassword" Content="Arşivi parola ile şifrele (7z, zip, rar)" Margin="0,16,0,8" Checked="AnyChanged" Unchecked="AnyChanged" />
                         <ui:PasswordBox x:Name="Password" />
+                        <CheckBox x:Name="LowImpact" Content="Düşük etki modu: sunucuyu yavaşlatmadan yedekle" Margin="0,16,0,0" />
+                        <TextBlock Style="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="28,2,0,0"
+                                   Text="Sıkıştırma düşük öncelikle ve işlemci çekirdeklerinin yarısıyla çalışır; diğer programlar ve SQL Server önceliği kaybetmez. SQL Server yedeği sunucuda sıkıştırılarak alınır (Express sürümü hariç), diske daha az yazılır. Yedek biraz daha uzun sürebilir." />
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
