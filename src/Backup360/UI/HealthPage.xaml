@@ -57,6 +57,39 @@
             </DataGrid>
         </ui:Card>
 
+        <StackPanel x:Name="AgPanel" Visibility="Collapsed">
+            <Grid Margin="0,0,0,4">
+                <TextBlock Text="Always On sağlığı" Style="{StaticResource Section}" Margin="0" VerticalAlignment="Center" />
+                <ui:Button x:Name="AgButton" Content="Denetle" Icon="{ui:SymbolIcon ArrowSync24}" HorizontalAlignment="Right" Click="Ag_Click" />
+            </Grid>
+            <TextBlock x:Name="AgSummary" TextWrapping="Wrap" Style="{StaticResource Muted}" Margin="0,0,0,8" />
+            <ui:Card Padding="4" Margin="0,0,0,12">
+                <DataGrid x:Name="AgGrid" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" CanUserAddRows="False" SelectionMode="Single" MinHeight="60" MaxHeight="320"
+                          GridLinesVisibility="All" HorizontalGridLinesBrush="{DynamicResource ControlStrongStrokeColorDefaultBrush}" VerticalGridLinesBrush="{DynamicResource ControlStrongStrokeColorDefaultBrush}" BorderThickness="1" BorderBrush="{DynamicResource ControlStrongStrokeColorDefaultBrush}">
+                    <DataGrid.Columns>
+                        <DataGridTemplateColumn Header="Durum" Width="100">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0">
+                                        <Ellipse Width="8" Height="8" Fill="{Binding Brush}" Margin="0,0,7,0" />
+                                        <TextBlock Text="{Binding Status}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="Grup" Binding="{Binding Group}" Width="120" />
+                        <DataGridTextColumn Header="Replika" Binding="{Binding Replica}" Width="130" />
+                        <DataGridTextColumn Header="Rol" Binding="{Binding Role}" Width="90" />
+                        <DataGridTextColumn Header="Veritabanı" Binding="{Binding Database}" Width="*" />
+                        <DataGridTextColumn Header="Eşitleme" Binding="{Binding Sync}" Width="140" />
+                        <DataGridTextColumn Header="Gönderme kuyruğu" Binding="{Binding Send}" Width="125" />
+                        <DataGridTextColumn Header="Yineleme kuyruğu" Binding="{Binding Redo}" Width="120" />
+                        <DataGridTextColumn Header="Gecikme" Binding="{Binding Lag}" Width="80" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </ui:Card>
+        </StackPanel>
+
         <ui:Card Padding="4">
             <Grid>
                 <DataGrid x:Name="Files" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" CanUserAddRows="False" SelectionMode="Single" RowHeight="36" MinHeight="150" MaxHeight="300"

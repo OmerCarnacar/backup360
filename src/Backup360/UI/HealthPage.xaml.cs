@@ -6,6 +6,8 @@ using WUI = Wpf.Ui.Controls;
 
 namespace Backup360.UI;
 
+public sealed record AgRow(string Status, Brush Brush, string Group, string Replica, string Role, string Database, string Sync, string Send, string Redo, string Lag);
+
 public sealed record RuleRow(string Job, string Score, Brush Brush, string Copies, string Media, string Offsite, string Immutable, string Verified, string Encrypted, string LastGood, string Todo);
 
 public sealed record HealthRow(string Status, Brush Brush, string Job, string Target, string File, string Size, string Checked, string Detail);
@@ -23,7 +25,7 @@ public partial class HealthPage
         ScheduleHost.Content = _schedule;
         DeepBox.IsChecked = Db.GetSetting("audit_deep") == "1";
         _timer.Tick += (_, _) => Poll();
-        Loaded += (_, _) => { Reload(); _timer.Start(); };
+        Loaded += (_, _) => { Reload(); _timer.Start(); _ = CheckAlwaysOnAsync(); };
         Unloaded += (_, _) => _timer.Stop();
     }
 
@@ -54,6 +56,50 @@ public partial class HealthPage
             r.LastGood?.ToString("dd.MM.yyyy HH:mm") ?? "yok",
             r.Advice.Count == 0 ? "Tüm kurallar karşılanıyor." : string.Join(Environment.NewLine, r.Advice.Select(a => "• " + a)))).ToList();
     }
+
+    /// <summary>SQL Server işlerinin sunucularındaki Always On gruplarını okur; grup yoksa bölüm gizli kalır.</summary>
+    private async Task CheckAlwaysOnAsync()
+    {
+        var jobs = Db.Jobs().Where(j => j.Mode == "database" && j.DbEngine == "mssql")
+            .DistinctBy(j => (j.DbServer.Trim().ToUpperInvariant(), j.DbPort, j.DbAuth, j.DbUser)).ToList();
+        if (jobs.Count == 0) return;
+        AgButton.IsEnabled = false;
+        AgSummary.Text = "Always On durumu okunuyor...";
+        var rows = new List<AgRow>();
+        var notes = new List<string>();
+        var found = false;
+        foreach (var job in jobs)
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                if (await Task.Run(() => AgHealth.ReadAsync(job, cts.Token)) is not { } ag) continue;
+                found = true;
+                var issues = AgHealth.Evaluate(ag);
+                foreach (var i in issues) notes.Add($"{(i.Level == Problems.Error ? "HATA" : "Uyarı")} · {ag.Server} · {i.Group} · {i.Subject}: {i.Message}");
+                foreach (var d in ag.Databases)
+                {
+                    var replica = ag.Replicas.FirstOrDefault(r => r.Group == d.Group && r.Replica == d.Replica);
+                    var mine = issues.Where(i => i.Group == d.Group && (i.Subject == $"{d.Database} @ {d.Replica}" || i.Subject == d.Replica || i.Subject == d.Group)).ToList();
+                    var (text, brush) = mine.Any(i => i.Level == Problems.Error) ? ("Sorunlu", Fmt.Danger) : mine.Count > 0 ? ("Uyarı", Fmt.Warning) : ("Sağlıklı", Fmt.Success);
+                    var lag = AgHealth.Lag(ag, d);
+                    rows.Add(new AgRow(text, brush, d.Group, d.Replica, replica?.Role ?? "", d.Database,
+                        d.Suspended ? "ASKIDA" : d.SyncState, AgHealth.Mb(d.SendQueueKb), AgHealth.Mb(d.RedoQueueKb),
+                        lag is { } l ? (l.TotalSeconds < 60 ? $"{(int)l.TotalSeconds} sn" : $"{(int)l.TotalMinutes} dk") : "—"));
+                }
+            }
+            catch (Exception e) when (e is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or OperationCanceledException)
+            {
+                notes.Add($"{job.DbServer}: Always On durumu okunamadı ({e.Message})");
+            }
+        }
+        AgPanel.Visibility = found || notes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AgGrid.ItemsSource = rows;
+        AgSummary.Text = notes.Count == 0 ? $"Tüm replikalar bağlı ve eşitleniyor. Son denetim: {DateTime.Now:HH:mm:ss}" : string.Join(Environment.NewLine, notes);
+        AgButton.IsEnabled = true;
+    }
+
+    private async void Ag_Click(object sender, RoutedEventArgs e) => await CheckAlwaysOnAsync();
 
     private void Poll()
     {

@@ -677,6 +677,24 @@ public static class BackupRunner
         }
     }
 
+    /// <summary>Always On sağlığını yedeğin başında günlüğe yazar; sorun varsa yedek uyarılı biter ama sürer.</summary>
+    private static async Task<bool> CheckAlwaysOnAsync(Job job, RunLog log, CancellationToken ct)
+    {
+        try
+        {
+            if (await AgHealth.ReadAsync(job, ct) is not { } ag) return false;
+            var issues = AgHealth.Evaluate(ag);
+            if (issues.Count == 0) log.Write("  Always On sağlıklı: tüm replikalar bağlı ve eşitleniyor.");
+            foreach (var i in issues) log.Write($"  uyarı: Always On {i.Group} · {i.Subject}: {i.Message}");
+            return issues.Count > 0;
+        }
+        catch (Exception e) when (e is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            log.Write("  uyarı: Always On sağlığı okunamadı: " + e.Message);
+            return true;
+        }
+    }
+
     private static async Task<Outcome> DatabaseAsync(Job job, WorkSpace space, RunLog log, CancellationToken ct)
     {
         var (work, runFolder) = (space.Work, WorkFolder.RunFolder());
@@ -710,6 +728,7 @@ public static class BackupRunner
                     foreach (var missing in job.DbNames.Where(n => !all.Any(d => string.Equals(d.Name, n, StringComparison.OrdinalIgnoreCase))))
                         preErrors.Add($"{missing}: veritabanı sunucuda bulunamadı");
                 var dir = await MsSql.BackupFolderAsync(job, ct);
+                if (chosen.Any(d => d.InAg)) warnings |= await CheckAlwaysOnAsync(job, log, ct);
                 foreach (var db in chosen)
                 {
                     var decision = AlwaysOn.Decide(db, job.DbType, job.DbAgPolicy, job.DbCopyOnly);

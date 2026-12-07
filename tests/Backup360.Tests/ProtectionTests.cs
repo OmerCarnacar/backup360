@@ -298,4 +298,54 @@ public class ProtectionTests
         Assert.DoesNotContain(Problems.List(0, true), p => p.Kind == "config");
         Assert.Equal(2, Directory.GetFiles(Path.Combine(folder, ConfigBackup.Folder)).Length);
     }
+
+    private static AgSnapshot Ag(string groupHealth, List<AgReplicaState> replicas, List<AgDatabaseState> databases) =>
+        new("SQLAG", new() { new("AG1", "SQL1", groupHealth) }, replicas, databases);
+
+    private static AgReplicaState Replica(string name, string role, string connected = "CONNECTED", string health = "HEALTHY", string mode = "SYNCHRONOUS_COMMIT", string failover = "AUTOMATIC") =>
+        new("AG1", name, role, connected, health, mode, failover);
+
+    private static AgDatabaseState Database(string replica, string db, string state, DateTime commit, long send = 0, long redo = 0, bool suspended = false) =>
+        new("AG1", replica, db, state, "HEALTHY", send, redo, commit, suspended, suspended ? "SUSPEND_FROM_USER" : null);
+
+    [Fact]
+    public void Healthy_always_on_group_has_no_issues()
+    {
+        var t = new DateTime(2026, 12, 7, 10, 0, 0);
+        var ag = Ag("HEALTHY", new() { Replica("SQL1", "PRIMARY"), Replica("SQL2", "SECONDARY") },
+            new() { Database("SQL1", "ERP", "SYNCHRONIZED", t), Database("SQL2", "ERP", "SYNCHRONIZED", t.AddSeconds(-2)) });
+        Assert.Empty(AgHealth.Evaluate(ag));
+        Assert.Equal(TimeSpan.FromSeconds(2), AgHealth.Lag(ag, ag.Databases[1]));
+        Assert.Null(AgHealth.Lag(ag, ag.Databases[0]));
+    }
+
+    [Fact]
+    public void Always_on_problems_that_put_backups_and_failover_at_risk_are_reported()
+    {
+        var t = new DateTime(2026, 12, 7, 10, 0, 0);
+        var ag = Ag("PARTIALLY_HEALTHY",
+            new() { Replica("SQL1", "PRIMARY"), Replica("SQL2", "SECONDARY", health: "PARTIALLY_HEALTHY"), Replica("DR", "SECONDARY", connected: "DISCONNECTED", health: "NOT_HEALTHY", mode: "ASYNCHRONOUS_COMMIT", failover: "MANUAL") },
+            new()
+            {
+                Database("SQL1", "ERP", "SYNCHRONIZED", t), Database("SQL1", "Stok", "SYNCHRONIZED", t),
+                Database("SQL2", "ERP", "NOT SYNCHRONIZING", t, suspended: true),
+                Database("SQL2", "Stok", "SYNCHRONIZING", t.AddSeconds(-5), send: 200 * 1024),
+                Database("DR", "Stok", "NOT SYNCHRONIZING", t.AddMinutes(-12), redo: 2 * 1024 * 1024),
+            });
+        var issues = AgHealth.Evaluate(ag);
+        void Has(string level, string subject, string text) =>
+            Assert.Contains(issues, i => i.Level == level && i.Subject == subject && i.Message.Contains(text, StringComparison.Ordinal));
+        Has(Problems.Warning, "AG1", "kısmen sağlıklı");
+        Has(Problems.Error, "DR", "bağlı değil");
+        Has(Problems.Error, "DR", "sağlıksız");
+        Has(Problems.Warning, "SQL2", "kısmen sağlıklı");
+        Has(Problems.Error, "ERP @ SQL2", "askıya alınmış (SUSPEND_FROM_USER)");
+        Has(Problems.Warning, "Stok @ SQL2", "otomatik yük devretmeye hazır değil");
+        Has(Problems.Warning, "Stok @ SQL2", "200,0 MB");
+        Has(Problems.Error, "Stok @ DR", "eşitlenmiyor");
+        Has(Problems.Warning, "Stok @ DR", "2048,0 MB");
+        Has(Problems.Warning, "Stok @ DR", "12 dakika gerisinde");
+        // Birincil replikadaki veritabanları sorun sayılmaz.
+        Assert.DoesNotContain(issues, i => i.Subject.EndsWith("@ SQL1", StringComparison.Ordinal));
+    }
 }

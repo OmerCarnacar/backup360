@@ -88,7 +88,7 @@ public static class MsSql
         return b.ConnectionString;
     }
 
-    private static async Task<SqlConnection> OpenAsync(Job j, CancellationToken ct)
+    public static async Task<SqlConnection> OpenAsync(Job j, CancellationToken ct)
     {
         var c = new SqlConnection(ConnectionString(j));
         await c.OpenAsync(ct);
