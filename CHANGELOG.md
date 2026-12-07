@@ -1,3 +1,12 @@
+## 2026.12.07.0922
+
+### Eklendi
+- **Değiştirilemez yedek (S3 Object Lock):** S3 hedefinde "kaç gün silinemesin" süresi ve kilit türü (Governance / Compliance) seçilebilir. Her yedek bu süre boyunca değiştirilemez ve silinemez; fidye yazılımı ya da çalınan erişim anahtarı da silemez. Bucket'ta Object Lock açık değilse bağlantı testi bunu açıkça bildirir
+- **Yedek gecikti alarmı:** Bir iş beklenen sürede başarılı yedek alamazsa Sorunlar'a hata düşer ve e-posta bildirimi açıksa e-posta gider. Süre zamanlamadan hesaplanır (günlük işte 30 saat) ya da işte elle girilir; alarm iş başına kapatılabilir. İş yeniden başarıyla bitince alarm kendiliğinden kapanır
+
+### Değişti
+- Koruma görevi fidye yazılımı koruması kapalıyken de çalışır; önceden koruma kapatılınca kaçırılan yedekleri başlatma da dururdu
+
 ## 2026.12.07.0846
 
 ### Düzeltildi
