@@ -1,3 +1,8 @@
+## 2026.12.07.0846
+
+### Düzeltildi
+- **Veritabanı salt okunur açılınca yedeğin hatalı bitmesi:** Başka bir araç (ör. program klasörünü sıkıştıran bir yedekleme betiği) veritabanı dosyasını o anda tuttuğunda yedek `attempt to write a readonly database` hatasıyla bitiyordu. Artık dosya bırakılana kadar en çok 2 dakika beklenip yeniden denenir
+
 ## 2026.12.03.0929
 
 ### Düzeltildi
