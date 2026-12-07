@@ -1,3 +1,8 @@
+## 2026.12.07.1009
+
+### Eklendi
+- **Always On sağlığı:** Yedek Sağlığı sayfası, SQL Server işlerinin sunucularındaki Always On gruplarını gösterir: her veritabanı replikasının rolü, eşitleme durumu, gönderme/yineleme kuyrukları ve birincile göre gecikmesi. Grup ya da replika sağlıksız veya kopuksa, veri taşıma askıya alınmışsa, ikincil eşitlenmiyorsa, senkron replika otomatik yük devretmeye hazır değilse, kuyruklar büyümüşse ya da ikincil 5 dakikadan fazla gerideyse bildirilir. Her SQL yedeğinin başında bu durum günlüğe yazılır; sorun varsa yedek alınır ama uyarılı biter. Hiçbir ayar değiştirilmez
+
 ## 2026.12.07.0953
 
 ### Eklendi
