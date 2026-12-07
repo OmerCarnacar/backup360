@@ -1,3 +1,7 @@
+## 2026.12.07.1543
+
+### Eklendi
+- **Düşük etki modu:** İşin Sıkıştırma sekmesindeki yeni seçenekle sıkıştırma (7-Zip, WinRAR) normalin altında öncelikle ve işlemci çekirdeklerinin yarısıyla çalışır; makine boştayken tam hızla sürer, SQL Server ya da kullanıcılar işlemci isteyince geri çekilir. SQL Server yedeği sunucuda sıkıştırılarak alınır, diske birkaç kat az yazılır (Express sürümü desteklemez, günlükte belirtilir). Always On ikincil replikasından alınan her yedekten sonra uygulanmayı bekleyen günlük (redo kuyruğu) yazılır; 1 GB'ı aşarsa iş uyarıyla biter. Mevcut işlerde kapalıdır
 ## 2026.12.07.1009
 
 ### Eklendi
