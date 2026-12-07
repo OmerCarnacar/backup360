@@ -34,6 +34,9 @@ public abstract class Remote : IAsyncDisposable
     public abstract Task MoveAsync(string from, string to, CancellationToken ct);
     public virtual ValueTask DisposeAsync() => default;
 
+    /// <summary>Hedefin ayarlarının sağlayıcıda karşılığı var mı (ör. S3'te Object Lock açık mı)? Yoksa IOException.</summary>
+    public virtual Task CheckAsync(CancellationToken ct) => Task.CompletedTask;
+
     /// <summary>Alt klasörlerle birlikte tüm içerik. Klasör yoksa boş liste döner.</summary>
     public virtual async Task<List<RemoteItem>> ListTreeAsync(string path, bool hashes, CancellationToken ct, int maxDepth = int.MaxValue)
     {

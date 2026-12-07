@@ -45,6 +45,13 @@ public sealed class TargetDefinition
     public string Region { get; set; } = "";
     /// <summary>Klasör hedefinde klasör yolu, S3'te bucket, SMB'de paylaşım adı.</summary>
     public string Path { get; set; } = "";
+    /// <summary>S3: 0'dan büyükse her yedek bu kadar gün değiştirilemez ve silinemez (Object Lock).</summary>
+    public int LockDays { get; set; }
+    /// <summary>GOVERNANCE: özel izni olan yönetici kilidi kaldırabilir · COMPLIANCE: süre dolana kadar hiç kimse silemez.</summary>
+    public string LockMode { get; set; } = LockGovernance;
+
+    public const string LockGovernance = "GOVERNANCE", LockCompliance = "COMPLIANCE";
+    public const int MaxLockDays = 3650;
 
     public void Validate()
     {
@@ -61,7 +68,11 @@ public sealed class TargetDefinition
                 break;
             case "onedrive": Need(ClientId, "Client ID"); break;
             case "dropbox": Need(ClientId, "App key"); break;
-            case "s3": Need(AccessKey, "Access Key"); Need(SecretKey, "Secret Key"); Need(Path, "Bucket"); break;
+            case "s3":
+                Need(AccessKey, "Access Key"); Need(SecretKey, "Secret Key"); Need(Path, "Bucket");
+                if (LockDays is < 0 or > MaxLockDays) throw new ArgumentException($"Değiştirilemezlik süresi 0 ile {MaxLockDays} gün arasında olmalıdır.");
+                if (LockMode is not (LockGovernance or LockCompliance)) throw new ArgumentException("Kilit türü GOVERNANCE ya da COMPLIANCE olmalıdır.");
+                break;
             case "sftp" or "ftp": Need(Host, "Sunucu"); Need(User, "Kullanıcı"); Need(Password, "Şifre"); break;
             case "smb": Need(Host, "Sunucu"); Need(Path, "Paylaşım adı"); Need(User, "Kullanıcı"); Need(Password, "Şifre"); break;
             case "webdav":
@@ -82,6 +93,8 @@ public sealed record TransferStats(long Bytes, long Total, double Speed, long Et
 /// </summary>
 public static class Cloud
 {
+    public const string LockNotEnabled = "Bucket'ta Object Lock (değiştirilemez yedek) açık değil. Sağlayıcının panelinde Object Lock açık yeni bir bucket oluşturun ya da hedefte değiştirilemezlik süresini 0 yapın.";
+
     /// <summary>Sağlayıcı hatalarını kullanıcının ne yapacağını söyleyen metne çevirir.</summary>
     public static string Explain(string text)
     {
@@ -94,6 +107,8 @@ public static class Cloud
             return "Hedefin depolama alanı dolu.";
         if (Has("invalid_grant") || Has("invalid_client") || Has("expired_access_token") || Has("InvalidAuthenticationToken"))
             return "Hesap oturumu geçersiz. Hedefi kaldırıp yeniden tanımlayın.";
+        if (Has("ObjectLockConfigurationNotFound") || Has("missing Object Lock") || Has("Object Lock configuration"))
+            return LockNotEnabled;
         if (Has("redirect_uri_mismatch"))
             return $"Yönlendirme adresi uygulama kaydınızdakiyle eşleşmiyor. Kayda {OAuth.FixedRedirect} adresini ekleyin.";
         var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).TakeLast(3);
@@ -680,9 +695,12 @@ public static class Cloud
     }
 
     /// <summary>Gerçek bir küçük dosya yükleyip silerek bağlantıyı ve yükleme hızını ölçer.</summary>
+    /// <summary>Bağlantı testinin geçici klasörü. Tek seviye: test sonunda hedefte iz kalmaz; değiştirilemez kilit uygulanmaz.</summary>
+    public const string TestFolder = ".backup360-baglanti-testi";
+
     public static async Task<ConnectionResult> TestAsync(string target, CancellationToken ct, Action<string>? step = null)
     {
-        const string remoteFolder = ".backup360-baglanti-testi";   // Tek seviye: test sonunda hedefte iz kalmaz
+        const string remoteFolder = TestFolder;
         const int size = 4 * 1024 * 1024;
         var dir = WorkFolder.CreateWork();
         long latency = 0;
@@ -694,6 +712,7 @@ public static class Cloud
                 var clock = Stopwatch.StartNew();
                 await r.ListAsync("", ct);
                 latency = clock.ElapsedMilliseconds;
+                await r.CheckAsync(ct);
 
                 step?.Invoke("Yükleme hızı ölçülüyor (4 MB)");
                 var file = Path.Combine(dir, $"test-{Guid.NewGuid():N}.bin");

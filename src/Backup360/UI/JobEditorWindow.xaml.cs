@@ -62,6 +62,8 @@ public partial class JobEditorWindow
         FullEvery.Value = Math.Max(1, job.FullEveryDays);
         _schedule = new ScheduleEditor(job.Schedule);
         ScheduleHost.Content = _schedule;
+        AlertOn.IsChecked = job.AlertHours >= 0;
+        AlertHoursBox.Value = Math.Max(0, job.AlertHours);
 
         foreach (var (key, label) in EngineList)
         {
@@ -152,6 +154,7 @@ public partial class JobEditorWindow
         // Fark yedeği dosya arşivlerinde çalışır; veritabanı ve sıkıştırmasız gönderimde kapalıdır.
         DiffOn.IsEnabled = !db && Compress.IsChecked == true;
         FullEvery.IsEnabled = DiffOn.IsEnabled && DiffOn.IsChecked == true;
+        AlertHoursBox.IsEnabled = AlertOn.IsChecked == true;
         MirrorDelete.IsEnabled = FolderMode.IsChecked == true && Compress.IsChecked != true && EachFolder.IsChecked != true;
         if (FolderMode.IsChecked != true) EachFolder.IsChecked = false;
         EachFolder.IsEnabled = FolderMode.IsChecked == true;
@@ -319,6 +322,7 @@ public partial class JobEditorWindow
             _job.Differential = DiffOn.IsChecked == true;
             _job.FullEveryDays = Math.Max(1, (int)(FullEvery.Value ?? 7));
             _job.Schedule = _schedule.Value;
+            _job.AlertHours = AlertOn.IsChecked == true ? (int)(AlertHoursBox.Value ?? 0) : -1;
             ApplyDb(_job);
             _job.DbAll = DbAll.IsChecked == true && Engine is not ("sqlite" or "firebird");
             _job.DbNames = DbList.Children.OfType<CheckBox>().Where(c => c.IsChecked == true).Select(c => (string)c.Tag).ToList();

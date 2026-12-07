@@ -72,6 +72,8 @@ public sealed class Job
     public bool DbMultiSubnet { get; set; }
     public List<string> Excludes { get; set; } = new();
     public Schedule Schedule { get; set; } = new();
+    /// <summary>Yedek gecikti alarmı: 0 = zamanlamaya göre otomatik, &gt;0 = bu kadar saat başarılı yedek yoksa, &lt;0 = kapalı.</summary>
+    public int AlertHours { get; set; }
 }
 
 public sealed class MoveRule

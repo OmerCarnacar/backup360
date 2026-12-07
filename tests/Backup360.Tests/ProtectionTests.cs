@@ -1,0 +1,186 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using Backup360.Core;
+using Xunit;
+
+namespace Backup360.Tests;
+
+/// <summary>Değiştirilemez yedek (S3 Object Lock) ve yedek gecikti alarmı.</summary>
+public class ProtectionTests
+{
+    /// <summary>Gelen istekleri kaydeden en küçük S3 sunucusu. Object Lock yapılandırması istenince <paramref name="lockEnabled"/> döner.</summary>
+    private sealed class FakeS3 : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+        public readonly ConcurrentQueue<(string Method, string Path, Dictionary<string, string> Headers)> Requests = new();
+        public string Endpoint { get; }
+
+        public FakeS3(bool lockEnabled)
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            Endpoint = $"http://localhost:{port}";
+            _listener.Prefixes.Add(Endpoint + "/");
+            _listener.Start();
+            _ = Task.Run(async () =>
+            {
+                while (_listener.IsListening)
+                {
+                    HttpListenerContext c;
+                    try { c = await _listener.GetContextAsync(); } catch { return; }
+                    var headers = c.Request.Headers.AllKeys.Where(k => k != null).ToDictionary(k => k!.ToLowerInvariant(), k => c.Request.Headers[k]!);
+                    await c.Request.InputStream.CopyToAsync(Stream.Null);
+                    Requests.Enqueue((c.Request.HttpMethod, c.Request.Url!.PathAndQuery, headers));
+                    var body = "";
+                    if (c.Request.HttpMethod == "GET" && c.Request.Url.Query.Contains("object-lock"))
+                    {
+                        if (lockEnabled) body = "<ObjectLockConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>";
+                        else
+                        {
+                            c.Response.StatusCode = 404;
+                            body = "<Error><Code>ObjectLockConfigurationNotFoundError</Code><Message>Object Lock configuration does not exist for this bucket</Message></Error>";
+                        }
+                    }
+                    else c.Response.Headers["ETag"] = "\"0123456789abcdef0123456789abcdef\"";
+                    var bytes = Encoding.UTF8.GetBytes(body);
+                    c.Response.ContentType = "application/xml";
+                    c.Response.ContentLength64 = bytes.Length;
+                    await c.Response.OutputStream.WriteAsync(bytes);
+                    c.Response.Close();
+                }
+            });
+        }
+
+        public void Dispose() { _listener.Stop(); _listener.Close(); }
+    }
+
+    private static S3Remote Remote(FakeS3 server, int lockDays, string mode = TargetDefinition.LockGovernance) =>
+        new(new TargetDefinition { Name = "kova", Type = "s3", AccessKey = "AK", SecretKey = "SK", Endpoint = server.Endpoint, Path = "kova", LockDays = lockDays, LockMode = mode });
+
+    private static Dictionary<string, string> LastPut(FakeS3 server) => server.Requests.Last(r => r.Method == "PUT").Headers;
+
+    [Fact]
+    public async Task Locked_s3_target_uploads_backups_as_immutable_until_the_retention_date()
+    {
+        using var s = new Sandbox();
+        var file = Path.Combine(s.Root, "yedek.7z");
+        File.WriteAllBytes(file, new byte[2048]);
+        using var server = new FakeS3(lockEnabled: true);
+
+        var before = DateTime.UtcNow;
+        await Remote(server, 30, TargetDefinition.LockCompliance).UploadAsync(file, "Proje/yedek.7z", null, default);
+        var put = LastPut(server);
+        Assert.Equal("COMPLIANCE", put["x-amz-object-lock-mode"]);
+        var until = DateTime.Parse(put["x-amz-object-lock-retain-until-date"], CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal);
+        Assert.InRange(until, before.AddDays(30).AddMinutes(-1), DateTime.UtcNow.AddDays(30).AddMinutes(1));
+        // Kilitli yüklemede S3 sağlama toplamı ister.
+        Assert.Contains(put, h => h.Key.StartsWith("x-amz-checksum-crc32", StringComparison.Ordinal) || (h.Key is "x-amz-trailer" or "x-amz-sdk-checksum-algorithm" && h.Value.Contains("crc32", StringComparison.OrdinalIgnoreCase)));
+
+        await Remote(server, 7).UploadAsync(file, "Proje/yedek2.7z", null, default);
+        Assert.Equal("GOVERNANCE", LastPut(server)["x-amz-object-lock-mode"]);
+
+        // Bağlantı testinin geçici dosyası kilitlenmez; kilit kapalı hedefte de başlık gönderilmez.
+        await Remote(server, 30).UploadAsync(file, Cloud.TestFolder + "/test.bin", null, default);
+        Assert.DoesNotContain("x-amz-object-lock-mode", LastPut(server).Keys);
+        await Remote(server, 0).UploadAsync(file, "Proje/yedek3.7z", null, default);
+        Assert.DoesNotContain("x-amz-object-lock-mode", LastPut(server).Keys);
+    }
+
+    [Fact]
+    public async Task Lock_on_a_bucket_without_object_lock_is_reported_clearly()
+    {
+        using (var on = new FakeS3(lockEnabled: true)) await Remote(on, 30).CheckAsync(default);
+        using var off = new FakeS3(lockEnabled: false);
+        var e = await Assert.ThrowsAsync<IOException>(() => Remote(off, 30).CheckAsync(default));
+        Assert.Equal(Cloud.LockNotEnabled, e.Message);
+        // Kilit istenmeyen hedefte bucket ayarı sorulmaz.
+        var before = off.Requests.Count;
+        await Remote(off, 0).CheckAsync(default);
+        Assert.Equal(before, off.Requests.Count);
+        Assert.Equal(Cloud.LockNotEnabled, Cloud.Explain("InvalidRequest: Bucket is missing Object Lock Configuration"));
+    }
+
+    [Fact]
+    public void Lock_settings_are_validated()
+    {
+        var d = new TargetDefinition { Name = "kova", Type = "s3", AccessKey = "AK", SecretKey = "SK", Path = "kova", LockDays = 30 };
+        d.Validate();
+        d.LockDays = -1;
+        Assert.Throws<ArgumentException>(d.Validate);
+        d.LockDays = TargetDefinition.MaxLockDays + 1;
+        Assert.Throws<ArgumentException>(d.Validate);
+        d.LockDays = 30;
+        d.LockMode = "baska";
+        Assert.Throws<ArgumentException>(d.Validate);
+    }
+
+    [Fact]
+    public void Alarm_limit_follows_the_schedule_unless_set()
+    {
+        Job J(string type, int interval = 1, string days = "", int alert = 0) =>
+            new() { Name = "J", AlertHours = alert, Schedule = new Schedule { Type = type, Interval = interval, Time = "16:00", Days = days } };
+        Assert.Equal(TimeSpan.FromHours(30), Freshness.Limit(J("daily")));
+        Assert.Equal(TimeSpan.FromHours(3), Freshness.Limit(J("hourly")));
+        Assert.Equal(TimeSpan.FromMinutes(135), Freshness.Limit(J("minutes", 15)));
+        // Hafta içi her gün: en uzun ara Cuma'dan Pazartesi'ye üç gün.
+        Assert.Equal(TimeSpan.FromHours(90), Freshness.Limit(J("weekly", days: "Monday,Tuesday,Wednesday,Thursday,Friday")));
+        Assert.Equal(TimeSpan.FromDays(7) + TimeSpan.FromHours(42), Freshness.Limit(J("weekly", days: "Sunday")));
+        Assert.Null(Freshness.Limit(J("manual")));
+        Assert.Equal(TimeSpan.FromHours(5), Freshness.Limit(J("manual", alert: 5)));
+        Assert.Null(Freshness.Limit(J("daily", alert: -1)));
+    }
+
+    [Fact]
+    public void Overdue_backup_raises_one_alarm_that_only_a_good_run_closes()
+    {
+        using var s = new Sandbox();
+        var job = new Job { Name = "Gunluk", Mode = "archive", Sources = new() { s.Tree("V") }, Formats = new() { "zip" }, Targets = new() { "gdrive" }, Schedule = new Schedule { Type = "daily", Time = "16:00" } };
+        Db.Save(job);
+        var now = new DateTime(2026, 12, 7, 9, 0, 0);
+        long Run(DateTime started, string status)
+        {
+            var id = Db.StartRun("job", job.Id, job.Name);
+            Db.FinishRun(id, status, "", 0);
+            Db.Exec("UPDATE runs SET started=$s WHERE id=$i", ("$s", started.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)), ("$i", id));
+            return id;
+        }
+        List<Problem> Alarms() => Problems.List(0, true).Where(p => p.Item == Freshness.Item).ToList();
+
+        // Dün 16:00 yedeği alındı: 17 saat, sınır 30 saat.
+        Run(now.AddHours(-17), "success");
+        Assert.Empty(Freshness.Raise(now));
+
+        // Son başarılı yedek 41 saat önce: alarm bir kez açılır, sonraki denetimler yinelemez.
+        Db.Exec("DELETE FROM runs");
+        Run(now.AddHours(-41), "success");
+        Run(now.AddHours(-17), "failed");
+        var raised = Assert.Single(Freshness.Raise(now));
+        Assert.Contains("41 saat önce", raised.Message);
+        Assert.Empty(Freshness.Raise(now.AddMinutes(15)));
+        Assert.Single(Alarms());
+        Assert.Equal(Problems.GoRetry, Problems.Advice(Alarms()[0].Message).Go);
+
+        // Yeniden hatalı biten çalışma alarmı kapatmaz; başarılı biten kapatır.
+        var later = DateTime.Now.AddMinutes(1);
+        Problems.Capture("job", job.Id, job.Name, "Bitti: failed", later);
+        Assert.Single(Alarms());
+        Problems.Capture("job", job.Id, job.Name, "Bitti: warning", later);
+        Assert.Empty(Alarms());
+
+        // Hiç başarılı yedeği olmayan iş, zamanlamasının kaydedildiği andan sayılır.
+        Db.Exec("DELETE FROM runs");
+        Db.SetSetting(TaskPlanner.SinceKey(TaskPlanner.JobTask(job.Id)), now.AddDays(-3).ToString("o", CultureInfo.InvariantCulture));
+        Assert.Contains("Hiç başarılı yedek alınmadı", Assert.Single(Freshness.Raise(now)).Message);
+
+        // Alarmı kapatılan iş bildirilmez.
+        Db.Exec("UPDATE problems SET resolved='x'");
+        job.AlertHours = -1;
+        Db.Save(job);
+        Assert.Empty(Freshness.Raise(now));
+    }
+}

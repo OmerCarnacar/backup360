@@ -160,10 +160,30 @@ internal static class Program
             log.Write("HATA: Kaçırılan yedek başlatılamadı: " + RunLog.Describe(e));
         }
 
+        WarnOverdue();
+
         if (!RansomGuard.Enabled) return 0;
         var result = RansomGuard.MonitorAsync(CancellationToken.None).GetAwaiter().GetResult();
         if (result.Alarm) Alert("Fidye yazılımı koruması", RansomGuard.Describe(result), "ransom");
         return result.Alarm ? 1 : 0;
+    }
+
+    /// <summary>Beklenen sürede başarılı yedek alamayan işleri bildirir (her iş için bir kez).</summary>
+    private static void WarnOverdue()
+    {
+        try
+        {
+            foreach (var (job, message) in Freshness.Raise(DateTime.Now))
+            {
+                using (var log = new RunLog("Zamanlama", null)) log.Write($"Yedek gecikti: {job.Name}: {message}");
+                Notifier.ReportOverdueAsync(job.Name, message, null).GetAwaiter().GetResult();
+            }
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            using var log = new RunLog("Zamanlama", null);
+            log.Write("HATA: Yedek gecikme denetimi yapılamadı: " + RunLog.Describe(e));
+        }
     }
 
     private static int RunAudit(bool deep)

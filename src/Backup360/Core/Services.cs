@@ -56,6 +56,30 @@ public static class Notifier
     public static bool ShouldNotify(SmtpSettings s, string status) =>
         s.Enabled && status switch { "failed" or "corrupt" or "ransomware" => true, "warning" => s.OnWarning, "success" => s.OnSuccess, _ => false };
 
+    /// <summary>Yedek gecikti alarmını e-posta ile bildirir. E-posta bildirimi açıksa her zaman gönderilir.</summary>
+    public static async Task ReportOverdueAsync(string name, string message, Action<string>? log)
+    {
+        try
+        {
+            var settings = Load();
+            if (!settings.Enabled) return;
+            var body = new StringBuilder()
+                .AppendLine($"İş        : {name}")
+                .AppendLine("Durum     : YEDEK GECİKTİ")
+                .AppendLine($"Bilgisayar: {Environment.MachineName}")
+                .AppendLine($"Zaman     : {DateTime.Now:yyyy-MM-dd HH:mm:ss}")
+                .AppendLine().AppendLine(message)
+                .AppendLine().AppendLine("İş yeniden başarıyla bitince uyarı kendiliğinden kapanır.").ToString();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            await SendAsync(settings, $"[Backup360] YEDEK GECİKTİ: {name}", body, cts.Token);
+            log?.Invoke("E-posta bildirimi gönderildi.");
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            log?.Invoke("E-posta gönderilemedi: " + e.Message);
+        }
+    }
+
     /// <summary>Sonucu e-posta ile bildirir. Bildirim hatası yedeğin sonucunu asla değiştirmez.</summary>
     public static async Task ReportAsync(string kind, string name, string status, string detail, DateTime started, long bytes, Action<string>? log)
     {

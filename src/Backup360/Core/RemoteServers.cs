@@ -22,6 +22,8 @@ public sealed class S3Remote : Remote
     private static readonly Regex Md5 = new("^[0-9a-f]{32}$", RegexOptions.Compiled);
     private readonly AmazonS3Client _client;
     private readonly string _bucket;
+    private readonly int _lockDays;
+    private readonly string _lockMode;
 
     public override bool KeepsModTime => false;
 
@@ -39,6 +41,27 @@ public sealed class S3Remote : Remote
         }
         _client = new AmazonS3Client(new BasicAWSCredentials(d.AccessKey.Trim(), d.SecretKey.Trim()), config);
         _bucket = d.Path.Trim().Trim('/');
+        _lockDays = d.LockDays;
+        _lockMode = d.LockMode;
+    }
+
+    /// <summary>
+    /// Yüklenen yedeğin kilidi bitene kadar değiştirilemez ve silinemez olduğu an; kilit yoksa null.
+    /// Bağlantı testinin geçici dosyası kilitlenmez, yoksa test her çalıştığında hedefte silinemeyen dosya kalırdı.
+    /// </summary>
+    public DateTime? LockUntil(string path, DateTime utcNow) =>
+        _lockDays > 0 && !Clean(path).StartsWith(Cloud.TestFolder + "/", StringComparison.Ordinal) ? utcNow.AddDays(_lockDays) : null;
+
+    public override async Task CheckAsync(CancellationToken ct)
+    {
+        if (_lockDays <= 0) return;
+        try
+        {
+            var response = await _client.GetObjectLockConfigurationAsync(new GetObjectLockConfigurationRequest { BucketName = _bucket }, ct);
+            if (response.ObjectLockConfiguration?.ObjectLockEnabled == ObjectLockEnabled.Enabled) return;
+        }
+        catch (AmazonS3Exception e) when (e.ErrorCode is "ObjectLockConfigurationNotFoundError" or "NoSuchObjectLockConfiguration" or "NotImplemented") { }
+        throw new IOException(Cloud.LockNotEnabled);
     }
 
     private static string Prefix(string path) => Clean(path).Length == 0 ? "" : Clean(path) + "/";
@@ -98,6 +121,13 @@ public sealed class S3Remote : Remote
     {
         using var transfer = new TransferUtility(_client);
         var request = new TransferUtilityUploadRequest { BucketName = _bucket, Key = Clean(path), FilePath = local, PartSize = 16 * 1024 * 1024 };
+        if (LockUntil(path, DateTime.UtcNow) is { } until)
+        {
+            request.ObjectLockMode = _lockMode == TargetDefinition.LockCompliance ? ObjectLockMode.Compliance : ObjectLockMode.Governance;
+            request.ObjectLockRetainUntilDate = until;
+            // Kilitli nesne yüklemesinde S3 sağlama toplamı ister.
+            request.ChecksumAlgorithm = ChecksumAlgorithm.CRC32;
+        }
         request.UploadProgressEvent += (_, e) => progress?.Invoke(e.TransferredBytes);
         await transfer.UploadAsync(request, ct);
     }

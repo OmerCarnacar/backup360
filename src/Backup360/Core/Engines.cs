@@ -354,12 +354,15 @@ public static class TaskPlanner
     {
         Db.SetSetting("guard_enabled", enabled ? "1" : "0");
         Db.SetSetting("guard_minutes", Math.Max(1, minutes).ToString());
-        await ApplyAsync(GuardTask, "--run-guard", enabled ? new Schedule { Type = "minutes", Interval = Math.Max(1, minutes) } : new Schedule());
+        // Koruma görevi fidye yazılımı koruması kapalıyken de çalışır: kaçırılan yedeği başlatır ve gecikmiş yedeği bildirir.
+        await ApplyAsync(GuardTask, "--run-guard", new Schedule { Type = "minutes", Interval = Math.Max(1, minutes) });
     }
 
     public static async Task EnsureGuardAsync()
     {
         if (Db.GetSetting("guard_minutes") == null) await SaveGuardAsync(true, 15);
+        else if (Db.GetSetting("guard_always") == null) await SaveGuardAsync(RansomGuard.Enabled, GuardMinutes);   // eski sürümde koruma kapalıyken görev de dururdu
+        Db.SetSetting("guard_always", "1");
     }
 
     /// <summary>İlk açılışta haftalık hızlı denetimi kurar.</summary>

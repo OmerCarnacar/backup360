@@ -80,6 +80,8 @@ public static class Problems
             return ("Kaynak klasörlerde şifrelenme belirtisi görüldü. Dosyaları kontrol edin; yanlış alarmsa Ayarlar'daki korumayı gözden geçirin.", GoSettings);
         if (Has(BackupAudit.NotFound))
             return ("Yedek dosyası hedefte yok. Yedeği bilerek sildiyseniz ya da proje artık yoksa sorunu çözüldü işaretleyin; denetim bir daha bildirmez. Değilse işi yeniden çalıştırıp yeni bir yedek alın.", GoHealth);
+        if (Has("başarılı yedek bekleniyor"))
+            return ("İş zamanında başarılı yedek alamadı. Bilgisayarın o saatte açık olduğunu, işin zamanlamasını ve Geçmiş'teki son çalışmaların hatasını kontrol edin; işi hemen elle başlatabilirsiniz. İş başarıyla bitince uyarı kendiliğinden kapanır.", GoRetry);
         if (Has("bozuk", "parmak izi"))
             return ("Yedek dosyası hedefte eksik ya da bozuk. İşi yeniden çalıştırıp yeni bir yedek alın, ardından Yedek Sağlığı denetimini çalıştırın.", GoHealth);
         if (Has("allocate", "bellek"))
@@ -102,9 +104,11 @@ public static class Problems
         {
             var text = message.Trim();
             // Çalışma tüm öğeleri dolaşıp bitti: bu turda yeniden görülmeyen eski kayıtlar artık geçerli değildir.
+            // Gecikme alarmı ise ancak yedek gerçekten alınınca (başarılı ya da uyarılı) kapanır.
             if (runStarted is { } since && text.StartsWith("Bitti:", StringComparison.Ordinal))
-                Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL AND kind=$k AND ref_id=$r AND time<$s",
-                    ("$t", Now()), ("$k", kind), ("$r", refId), ("$s", since.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)));
+                Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL AND kind=$k AND ref_id=$r AND time<$s AND (item<>$o OR $g=1)",
+                    ("$t", Now()), ("$k", kind), ("$r", refId), ("$s", since.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)),
+                    ("$o", Freshness.Item), ("$g", text is "Bitti: success" or "Bitti: warning" ? 1 : 0));
             if (ItemDone.Match(text) is { Success: true } done)
             {
                 Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL AND kind=$k AND ref_id=$r AND item=$i", ("$t", Now()), ("$k", kind), ("$r", refId), ("$i", done.Groups["item"].Value));
@@ -120,6 +124,17 @@ public static class Problems
                 ("$t", Now()), ("$k", kind), ("$r", refId), ("$n", name), ("$i", found.Item), ("$l", found.Level), ("$m", found.Message.Length > 1000 ? found.Message[..1000] : found.Message));
         }
         catch (Exception e) when (e is SqliteException or IOException or InvalidOperationException) { }
+    }
+
+    /// <summary>Aynı öğe için açık kayıt yoksa yeni kayıt açar; açıldıysa true.</summary>
+    public static bool Open(string kind, long refId, string name, string item, string level, string message)
+    {
+        var open = Db.Query("SELECT COUNT(*) FROM problems WHERE resolved IS NULL AND kind=$k AND ref_id=$r AND item=$i",
+            r => r.GetInt64(0), ("$k", kind), ("$r", refId), ("$i", item)).First();
+        if (open > 0) return false;
+        Db.Exec("INSERT INTO problems(time,kind,ref_id,name,item,level,message) VALUES($t,$k,$r,$n,$i,$l,$m)",
+            ("$t", Now()), ("$k", kind), ("$r", refId), ("$n", name), ("$i", item), ("$l", level), ("$m", message));
+        return true;
     }
 
     private static Problem Map(SqliteDataReader r) =>

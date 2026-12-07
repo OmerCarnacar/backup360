@@ -145,7 +145,7 @@ public partial class TargetEditorWindow
                 if (OwnGoogle) visible.AddRange(new[] { "clientId", "clientSecret", "fullDrive" });
                 break;
             case "onedrive" or "dropbox": visible.Add("clientId"); break;
-            case "s3": visible.AddRange(new[] { "access", "secret", "path", "endpoint", "region" }); break;
+            case "s3": visible.AddRange(new[] { "access", "secret", "path", "endpoint", "region", "lockRow" }); break;
             case "sftp": visible.AddRange(new[] { "host", "port", "user", "password" }); break;
             case "ftp": visible.AddRange(new[] { "host", "port", "user", "password", "tls" }); break;
             case "smb": visible.AddRange(new[] { "host", "path", "user", "password" }); break;
@@ -153,7 +153,7 @@ public partial class TargetEditorWindow
             case "alias": visible.Add("path"); break;
         }
         if (account && AuthKey == "token") visible.Add("token");
-        foreach (var row in new FrameworkElement[] { customClient, clientId, clientSecret, fullDrive, token, host, port, url, user, password, tls, access, secret, endpoint, region, path })
+        foreach (var row in new FrameworkElement[] { customClient, clientId, clientSecret, fullDrive, token, host, port, url, user, password, tls, access, secret, endpoint, region, lockRow, path })
             row.Visibility = visible.Contains(row.Name) ? Visibility.Visible : Visibility.Collapsed;
 
         tokenRow.Visibility = account ? Visibility.Visible : Visibility.Collapsed;
@@ -207,6 +207,12 @@ public partial class TargetEditorWindow
         if (d.ShowDialog(this) == true) PathBox.Text = d.FolderName;
     }
 
+    // Pencere kurulurken ilk değer atandığında kilit türü kutusu henüz oluşmamıştır.
+    private void LockDays_Changed(object sender, RoutedEventArgs e)
+    {
+        if (LockModeBox != null) LockModeBox.IsEnabled = (LockDays.Value ?? 0) > 0;
+    }
+
     private TargetDefinition Read()
     {
         var ownClient = TypeKey != "drive" || OwnGoogle;
@@ -215,6 +221,8 @@ public partial class TargetEditorWindow
             Name = NameBox.Text.Trim(), Type = TypeKey, Auth = AuthKey, ClientId = ownClient ? ClientId.Text.Trim() : "", ClientSecret = ownClient && TypeKey == "drive" ? ClientSecret.Password.Trim() : "",
             Token = Token.Text.Trim(), Host = Host.Text.Trim(), Port = (int)(Port.Value ?? 0), Url = Url.Text.Trim(), User = User.Text.Trim(), Password = PasswordBox.Password,
             Tls = Tls.IsChecked == true, FullAccess = ownClient && FullDrive.IsChecked == true, AccessKey = Access.Text.Trim(), SecretKey = Secret.Password.Trim(), Endpoint = Endpoint.Text.Trim(), Region = Region.Text.Trim(), Path = PathBox.Text.Trim(),
+            LockDays = TypeKey == "s3" ? (int)(LockDays.Value ?? 0) : 0,
+            LockMode = (LockModeBox.SelectedItem as ComboBoxItem)?.Tag as string ?? TargetDefinition.LockGovernance,
         };
     }
 

@@ -50,6 +50,16 @@
                 <StackPanel x:Name="secret"><TextBlock Text="Secret Key" Style="{StaticResource FieldLabel}" /><ui:PasswordBox x:Name="Secret" /></StackPanel>
                 <StackPanel x:Name="endpoint"><TextBlock Text="Endpoint (AWS dışı sağlayıcılar için)" Style="{StaticResource FieldLabel}" /><ui:TextBox x:Name="Endpoint" /></StackPanel>
                 <StackPanel x:Name="region"><TextBlock Text="Bölge" Style="{StaticResource FieldLabel}" /><ui:TextBox x:Name="Region" /></StackPanel>
+                <StackPanel x:Name="lockRow">
+                    <TextBlock Text="Değiştirilemez yedek (Object Lock): kaç gün silinemesin? (0 = kapalı)" Style="{StaticResource FieldLabel}" />
+                    <ui:NumberBox x:Name="LockDays" Minimum="0" Maximum="3650" Value="0" Width="180" HorizontalAlignment="Left" ValueChanged="LockDays_Changed" />
+                    <ComboBox x:Name="LockModeBox" Margin="0,8,0,0" SelectedIndex="0" IsEnabled="False">
+                        <ComboBoxItem Content="Governance: özel izni olan yönetici kilidi kaldırabilir" Tag="GOVERNANCE" />
+                        <ComboBoxItem Content="Compliance: süre dolana kadar hiç kimse silemez" Tag="COMPLIANCE" />
+                    </ComboBox>
+                    <TextBlock TextWrapping="Wrap" Margin="0,6,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="Her yedek bu süre boyunca değiştirilemez ve silinemez; fidye yazılımı ya da çalınan anahtarla da silinemez. Bucket, sağlayıcının panelinde Object Lock açık olarak oluşturulmuş olmalıdır. Süre, işin yedek saklama süresinden uzunsa eski yedekler süre dolana kadar yer kaplamaya devam eder; bucket'a eski sürümleri silen bir yaşam döngüsü kuralı ekleyin." />
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
         <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="20,10,20,16">
