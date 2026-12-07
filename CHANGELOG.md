@@ -1,3 +1,9 @@
+## 2026.12.07.0953
+
+### Eklendi
+- **Koruma kuralı panosu (3-2-1-1-0):** Yedek Sağlığı sayfasında her iş için 3 kopya, 2 ortam, 1 dışarıda, 1 değiştirilemez ve 0 hata kuralları, şifreleme ve son başarılı yedek tek tabloda gösterilir; eksik kurallar için ne yapılacağı yazılır
+- **Ayar yedeği:** İşler, hedefler, zamanlamalar, geçmiş ve parolalar her gün kurtarma parolasıyla (AES-256) şifrelenip seçilen klasöre ve hedeflere gönderilir. Ayarlar sayfasındaki "Ayar yedeğinden geri yükle" ile program yeni bir bilgisayarda tüm işleri, hedefleri ve parolalarıyla geri gelir. Ayar yedeği alınamazsa Sorunlar'a düşer ve e-posta gider
+
 ## 2026.12.07.0922
 
 ### Eklendi
