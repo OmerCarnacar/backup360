@@ -56,6 +56,7 @@ public partial class ProblemsPage
         }
         if (row.Kind == "rule") return typeof(RulesPage);
         if (row.Kind == "audit") return typeof(HealthPage);
+        if (row.Kind == "config") return typeof(SettingsPage);
         if (row.Kind != "job" || Db.GetJob(row.RefId) is not { } job) return typeof(LogPage);
         return job.Mode switch
         {

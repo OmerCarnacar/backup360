@@ -6,6 +6,8 @@ using WUI = Wpf.Ui.Controls;
 
 namespace Backup360.UI;
 
+public sealed record RuleRow(string Job, string Score, Brush Brush, string Copies, string Media, string Offsite, string Immutable, string Verified, string Encrypted, string LastGood, string Todo);
+
 public sealed record HealthRow(string Status, Brush Brush, string Job, string Target, string File, string Size, string Checked, string Detail);
 
 public partial class HealthPage
@@ -44,6 +46,13 @@ public partial class HealthPage
         BadText.Text = files.Count(f => f.Status is BackupAudit.Changed or BackupAudit.Missing).ToString();
         LastText.Text = files.Select(f => f.LastCheck).Where(x => x != null).DefaultIfEmpty("—").Max()![..Math.Min(16, files.Select(f => f.LastCheck).Where(x => x != null).DefaultIfEmpty("—").Max()!.Length)];
         Empty.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        static string Mark(bool ok, string text = "") => (ok ? "✓" : "✗") + (text.Length > 0 ? " " + text : "");
+        RuleGrid.ItemsSource = Compliance.Evaluate(DateTime.Now).OrderBy(r => r.Score).ThenBy(r => r.Job.Name).Select(r => new RuleRow(
+            r.Job.Name, $"{r.Score}/5", r.Score == 5 ? Fmt.Success : r.Score >= 3 ? Fmt.Warning : Fmt.Danger,
+            Mark(r.ThreeCopies, r.Copies.ToString()), Mark(r.TwoMedia, r.Media.ToString()), Mark(r.Offsite), Mark(r.Immutable), Mark(r.Verified), Mark(r.Encrypted),
+            r.LastGood?.ToString("dd.MM.yyyy HH:mm") ?? "yok",
+            r.Advice.Count == 0 ? "Tüm kurallar karşılanıyor." : string.Join(Environment.NewLine, r.Advice.Select(a => "• " + a)))).ToList();
     }
 
     private void Poll()

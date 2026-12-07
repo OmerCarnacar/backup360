@@ -66,6 +66,8 @@ public static class Problems
     public static (string Text, string Go) Advice(string message)
     {
         bool Has(params string[] parts) => parts.Any(p => message.Contains(p, StringComparison.OrdinalIgnoreCase));
+        if (Has("Ayar yedeği alınamadı"))
+            return ("Programın ayar yedeği alınamadı. Ayarlar sayfasındaki Ayar yedeği bölümünde klasörü ya da hedefi ve kurtarma parolasını kontrol edip \"Şimdi al\" ile deneyin.", GoSettings);
         if (Has("Hedef bağlı değil", "hedef tanımlı değil"))
             return ("İşin kullandığı hedef tanımlı değil. Hedefler sayfasında aynı adla tanımlayın ya da işin Hedef sekmesinden başka bir hedef seçin.", GoTargets);
         if (Has("yeniden tanımlayın", "oturumu geçersiz", "kabul edilmedi", "invalid_grant"))

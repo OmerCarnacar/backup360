@@ -183,4 +183,119 @@ public class ProtectionTests
         Db.Save(job);
         Assert.Empty(Freshness.Raise(now));
     }
+
+    [Fact]
+    public void Compliance_board_scores_each_job_against_3_2_1_1_0()
+    {
+        using var s = new Sandbox();
+        var source = s.Tree("Kaynak");
+        var local = Path.Combine(s.Root, "yerel");
+        var job = new Job { Name = "Tek", Mode = "archive", Sources = new() { source }, Formats = new() { "7z" }, Targets = new() { local } };
+        Db.Save(job);
+
+        // Yalnızca aynı diskte bir kopya: 2 kopya, tek ortam, dışarıda ve değiştirilemez kopya yok, doğrulanmamış.
+        var row = Assert.Single(Compliance.Evaluate(DateTime.Now));
+        Assert.Equal((2, 1, false, false, false, false, 0), (row.Copies, row.Media, row.Offsite, row.Immutable, row.Verified, row.Encrypted, row.Score));
+        Assert.Equal(5, row.Advice.Count);
+
+        // NAS + kilitli S3 + son denetimde sağlam yedek: tüm kurallar karşılanır.
+        TargetStore.Save(new TargetDefinition { Name = "kilitli", Type = "s3", Auth = "token", AccessKey = "AK", SecretKey = "SK", Path = "kova", LockDays = 30 });
+        job.Targets = new() { local, @"\\nas\yedek", "kilitli" };
+        job.PasswordEnc = Secrets.Protect("arsiv-parolasi");
+        Db.Save(job);
+        Db.RecordBackup("kilitli", "Yedek", "Kaynak_20261207-090000.7z", job.Id, job.Name, 10, "");
+        Db.UpdateBackupCheck(Db.BackupFiles().Single(), BackupAudit.Ok, "");
+        row = Assert.Single(Compliance.Evaluate(DateTime.Now));
+        Assert.Equal((4, 3, true, true, true, true, 5), (row.Copies, row.Media, row.Offsite, row.Immutable, row.Verified, row.Encrypted, row.Score));
+        Assert.Empty(row.Advice);
+
+        // 35 günden eski doğrulama ya da eksik yedek "0 hata" kuralını bozar.
+        Assert.False(Assert.Single(Compliance.Evaluate(DateTime.Now.AddDays(40))).Verified);
+        Db.UpdateBackupCheck(Db.BackupFiles().Single(), BackupAudit.Missing, "");
+        Assert.False(Assert.Single(Compliance.Evaluate(DateTime.Now)).Verified);
+
+        // Kilitsiz S3 dışarıdadır ama değiştirilemez değildir; eşitleme işleri panoda yer almaz.
+        TargetStore.Save(new TargetDefinition { Name = "kilitli", Type = "s3", Auth = "token", AccessKey = "AK", SecretKey = "SK", Path = "kova" });
+        row = Assert.Single(Compliance.Evaluate(DateTime.Now));
+        Assert.True(row.Offsite);
+        Assert.False(row.Immutable);
+        Db.Save(new Job { Name = "Esitleme", Mode = "sync", Sources = new() { source }, Targets = new() { local } });
+        Assert.Single(Compliance.Evaluate(DateTime.Now));
+    }
+
+    [Fact]
+    public void Settings_backup_carries_jobs_targets_and_passwords_under_the_recovery_password()
+    {
+        using var s = new Sandbox();
+        var job = new Job { Name = "Muhasebe", Mode = "archive", Sources = new() { s.Tree("V") }, Formats = new() { "7z" }, Targets = new() { "gdrive" },
+            PasswordEnc = Secrets.Protect("arsiv-parolasi-123"), DbPasswordEnc = Secrets.Protect("sql-parolasi") };
+        Db.Save(job);
+        TargetStore.Save(new TargetDefinition { Name = "kova", Type = "s3", Auth = "token", AccessKey = "AK", SecretKey = "gizli-anahtar-456", Path = "kova", LockDays = 30 });
+        Notifier.Save(new SmtpSettings { Host = "smtp.ornek", PasswordEnc = Secrets.Protect("posta-parolasi") });
+        Db.SetSetting(TaskPlanner.SinceKey(TaskPlanner.JobTask(job.Id)), "2026-01-01T00:00:00.0000000");
+
+        var outDir = Directory.CreateDirectory(Path.Combine(s.Root, "ayar")).FullName;
+        Assert.Throws<ArgumentException>(() => ConfigBackup.Export("kisa", outDir, DateTime.Now));
+        var file = ConfigBackup.Export("kurtarma-parolasi", outDir, new DateTime(2026, 12, 7, 9, 30, 0));
+        Assert.EndsWith("Backup360-ayarlar_20261207-093000.b360ayar", file);
+        // Dosyada hiçbir parola ya da ayar açık metin olarak durmaz.
+        var raw = Encoding.Latin1.GetString(File.ReadAllBytes(file));
+        foreach (var secret in new[] { "arsiv-parolasi", "gizli-anahtar", "posta-parolasi", "Muhasebe", "SQLite" }) Assert.DoesNotContain(secret, raw);
+
+        // Ayarlar kaybolur: iş ve hedef silinir.
+        Db.Exec("DELETE FROM jobs");
+        Db.Exec("DELETE FROM targets WHERE name='kova'");
+
+        Assert.Throws<InvalidOperationException>(() => ConfigBackup.Restore(file, "yanlis-parola"));
+        Assert.Empty(Db.Jobs());
+
+        var previous = ConfigBackup.Restore(file, "kurtarma-parolasi");
+        Assert.True(File.Exists(previous));
+        var back = Assert.Single(Db.Jobs());
+        Assert.Equal("arsiv-parolasi-123", Secrets.Unprotect(back.PasswordEnc));
+        Assert.Equal("sql-parolasi", Secrets.Unprotect(back.DbPasswordEnc));
+        var target = TargetStore.Load("kova")!;
+        Assert.Equal(("gizli-anahtar-456", 30), (target.SecretKey, target.LockDays));
+        Assert.Equal("posta-parolasi", Secrets.Unprotect(Notifier.Load().PasswordEnc));
+        // Yeni bilgisayarda görevler yeniden kurulur, geçmiş saatler için iş başlatılmaz.
+        Assert.Null(Db.GetSetting(TaskPlanner.SinceKey(TaskPlanner.JobTask(job.Id))));
+
+        // Bozuk dosya açılmaz.
+        var bytes = File.ReadAllBytes(file);
+        bytes[^1] ^= 0xFF;
+        File.WriteAllBytes(file, bytes);
+        Assert.Throws<InvalidOperationException>(() => ConfigBackup.Restore(file, "kurtarma-parolasi"));
+    }
+
+    [Fact]
+    public async Task Daily_settings_backup_is_sent_once_a_day_and_failure_is_reported()
+    {
+        using var s = new Sandbox();
+        var folder = Path.Combine(s.Root, "ayarlar");
+        ConfigBackup.Save(new ConfigBackupSettings { Enabled = true, Targets = new() { folder, "gdrive" }, Keep = 5, PasswordEnc = Secrets.Protect("kurtarma-parolasi") });
+        var now = DateTime.Now;
+        await ConfigBackup.RunIfDueAsync(now, default);
+        Assert.Single(Directory.GetFiles(Path.Combine(folder, ConfigBackup.Folder), "*." + ConfigBackup.Extension));
+        Assert.Single(Directory.GetFiles(Path.Combine(s.Cloud1, ConfigBackup.Folder), "*." + ConfigBackup.Extension));
+        Assert.NotNull(ConfigBackup.Load().LastAt);
+
+        // 24 saat dolmadan yeniden alınmaz.
+        await Task.Delay(1100);
+        await ConfigBackup.RunIfDueAsync(now.AddHours(23), default);
+        Assert.Single(Directory.GetFiles(Path.Combine(folder, ConfigBackup.Folder)));
+
+        // Gönderilemezse Sorunlar'a bir kez düşer; başarılı yedek kaydı kapatır.
+        var c = ConfigBackup.Load();
+        c.Targets = new() { "tanimsiz-hedef" };
+        ConfigBackup.Save(c);
+        await ConfigBackup.RunIfDueAsync(now.AddHours(25), default);
+        await ConfigBackup.RunIfDueAsync(now.AddHours(26), default);
+        var problem = Assert.Single(Problems.List(0, true), p => p.Kind == "config");
+        Assert.Equal(Problems.GoSettings, Problems.Advice(problem.Message).Go);
+        c.Targets = new() { folder };
+        ConfigBackup.Save(c);
+        await ConfigBackup.RunIfDueAsync(now.AddHours(27), default);
+        Assert.DoesNotContain(Problems.List(0, true), p => p.Kind == "config");
+        Assert.Equal(2, Directory.GetFiles(Path.Combine(folder, ConfigBackup.Folder)).Length);
+    }
 }

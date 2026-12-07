@@ -56,6 +56,35 @@
             </StackPanel>
         </ui:Card>
 
+        <TextBlock Text="Ayar yedeği" Style="{StaticResource Section}" />
+        <ui:Card Padding="18" VerticalContentAlignment="Top">
+            <StackPanel>
+                <ui:ToggleSwitch x:Name="CfgOn" Content="Programın ayarlarını her gün şifreli olarak yedekle" />
+                <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0"
+                           Text="İşler, hedefler, zamanlamalar, geçmiş ve arşiv parolaları kurtarma parolasıyla şifrelenir. Bilgisayar çökerse programı yeni bilgisayara kurup &quot;Ayar yedeğinden geri yükle&quot; ile her şeyi geri getirirsiniz. Kurtarma parolasını programın dışında güvenli bir yerde saklayın: parola olmadan yedek açılamaz." />
+                <TextBlock Text="Klasör (yerel ya da ağ yolu, isteğe bağlı)" Style="{StaticResource FieldLabel}" />
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <ui:TextBox x:Name="CfgFolder" PlaceholderText="ör. \\nas\yedek veya E:\Yedek" />
+                    <ui:Button Grid.Column="1" Content="Seç" Icon="{ui:SymbolIcon Folder24}" Margin="8,0,0,0" Click="PickCfgFolder_Click" />
+                </Grid>
+                <TextBlock Text="Hedefler" Style="{StaticResource FieldLabel}" />
+                <StackPanel x:Name="CfgTargets" />
+                <Grid Margin="0,4,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="160" /><ColumnDefinition Width="12" /><ColumnDefinition /><ColumnDefinition Width="12" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                    <StackPanel><TextBlock Text="Saklanacak yedek sayısı" Style="{StaticResource FieldLabel}" /><ui:NumberBox x:Name="CfgKeep" Minimum="1" Maximum="3650" Value="30" /></StackPanel>
+                    <StackPanel Grid.Column="2"><TextBlock Text="Kurtarma parolası" Style="{StaticResource FieldLabel}" /><ui:PasswordBox x:Name="CfgPass" PlaceholderText="En az 8 karakter" /></StackPanel>
+                    <StackPanel Grid.Column="4"><TextBlock Text="Kurtarma parolası (tekrar)" Style="{StaticResource FieldLabel}" /><ui:PasswordBox x:Name="CfgPass2" /></StackPanel>
+                </Grid>
+                <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                    <ui:Button Content="Kaydet" Icon="{ui:SymbolIcon Save24}" Appearance="Primary" Margin="0,0,8,0" Click="SaveCfg_Click" />
+                    <ui:Button Content="Şimdi al" Icon="{ui:SymbolIcon ArrowDownload24}" Margin="0,0,8,0" Click="RunCfg_Click" />
+                    <ui:Button Content="Ayar yedeğinden geri yükle..." Icon="{ui:SymbolIcon ArrowReset24}" Click="RestoreCfg_Click" />
+                </StackPanel>
+                <TextBlock x:Name="CfgResult" TextWrapping="Wrap" Margin="0,10,0,0" />
+            </StackPanel>
+        </ui:Card>
+
         <TextBlock Text="Fidye yazılımı koruması" Style="{StaticResource Section}" />
         <ui:Card Padding="18" VerticalContentAlignment="Top">
             <StackPanel>

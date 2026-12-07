@@ -161,6 +161,12 @@ internal static class Program
         }
 
         WarnOverdue();
+        try { ConfigBackup.RunIfDueAsync(DateTime.Now, CancellationToken.None).GetAwaiter().GetResult(); }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            using var log = new RunLog("Zamanlama", null);
+            log.Write("HATA: Ayar yedeği denetlenemedi: " + RunLog.Describe(e));
+        }
 
         if (!RansomGuard.Enabled) return 0;
         var result = RansomGuard.MonitorAsync(CancellationToken.None).GetAwaiter().GetResult();

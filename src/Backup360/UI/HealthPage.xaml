@@ -24,6 +24,39 @@
             <ui:Card Margin="6,0,0,0" Padding="14,10"><StackPanel><TextBlock Text="Son kontrol" Style="{StaticResource Muted}" FontSize="12" /><TextBlock x:Name="LastText" Text="—" FontSize="20" FontWeight="SemiBold" /></StackPanel></ui:Card>
         </UniformGrid>
 
+        <TextBlock Text="Koruma kuralı (3-2-1-1-0)" Style="{StaticResource Section}" Margin="0,0,0,4" />
+        <TextBlock Text="En az 3 kopya, 2 farklı ortam, 1 kopya başka yerde, 1 kopya değiştirilemez, 0 hata (yedek son 35 günde doğrulanmış). Kaynak verinin kendisi de bir kopya sayılır." Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8" />
+        <ui:Card Padding="4" Margin="0,0,0,12">
+            <DataGrid x:Name="RuleGrid" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" CanUserAddRows="False" SelectionMode="Single" MinHeight="80" MaxHeight="420" RowDetailsVisibilityMode="Visible"
+                      GridLinesVisibility="All" HorizontalGridLinesBrush="{DynamicResource ControlStrongStrokeColorDefaultBrush}" VerticalGridLinesBrush="{DynamicResource ControlStrongStrokeColorDefaultBrush}" BorderThickness="1" BorderBrush="{DynamicResource ControlStrongStrokeColorDefaultBrush}">
+                <DataGrid.RowDetailsTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding Todo}" TextWrapping="Wrap" Margin="12,2,12,8" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </DataTemplate>
+                </DataGrid.RowDetailsTemplate>
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="İş" Binding="{Binding Job}" Width="150" />
+                    <DataGridTemplateColumn Header="Puan" Width="70">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0">
+                                    <Ellipse Width="8" Height="8" Fill="{Binding Brush}" Margin="0,0,7,0" />
+                                    <TextBlock Text="{Binding Score}" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="3 kopya" Binding="{Binding Copies}" Width="70" />
+                    <DataGridTextColumn Header="2 ortam" Binding="{Binding Media}" Width="70" />
+                    <DataGridTextColumn Header="1 dışarıda" Binding="{Binding Offsite}" Width="80" />
+                    <DataGridTextColumn Header="1 değiştirilemez" Binding="{Binding Immutable}" Width="125" />
+                    <DataGridTextColumn Header="0 hata" Binding="{Binding Verified}" Width="65" />
+                    <DataGridTextColumn Header="Şifreli" Binding="{Binding Encrypted}" Width="60" />
+                    <DataGridTextColumn Header="Son başarılı yedek" Binding="{Binding LastGood}" Width="*" />
+                </DataGrid.Columns>
+            </DataGrid>
+        </ui:Card>
+
         <ui:Card Padding="4">
             <Grid>
                 <DataGrid x:Name="Files" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" CanUserAddRows="False" SelectionMode="Single" RowHeight="36" MinHeight="150" MaxHeight="300"

@@ -40,6 +40,8 @@ public partial class SettingsPage
         static string S(string? p) => p != null ? "hazır" : "bulunamadı";
         ToolsText.Text = $"7-Zip: {S(Tools.SevenZip())}   ·   WinRAR: {S(Tools.Rar())}   ·   mysqldump: {S(MySqlEngine.BinDir())}";
 
+        LoadCfg();
+
         var s = Notifier.Load();
         MailOn.IsChecked = s.Enabled;
         OnWarn.IsChecked = s.OnWarning;
@@ -89,6 +91,89 @@ public partial class SettingsPage
             WorkResult.Text = x.Message;
         }
     }
+
+    // ---- ayar yedeği
+
+    private void LoadCfg()
+    {
+        var c = ConfigBackup.Load();
+        CfgOn.IsChecked = c.Enabled;
+        CfgKeep.Value = c.Keep;
+        var named = TargetStore.List();
+        CfgFolder.Text = c.Targets.FirstOrDefault(Cloud.IsLocalPath) ?? "";
+        CfgTargets.Children.Clear();
+        foreach (var t in named)
+            CfgTargets.Children.Add(new CheckBox { Content = $"{t.Name}  ({t.TypeLabel})", Tag = t.Name, IsChecked = c.Targets.Contains(t.Name), Margin = new Thickness(0, 2, 0, 2) });
+        if (named.Count == 0) CfgTargets.Children.Add(new TextBlock { Text = "Tanımlı hedef yok.", Style = (Style)FindResource("Muted") });
+        CfgResult.Text = DateTime.TryParse(c.LastAt, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var last)
+            ? $"Son ayar yedeği: {last:dd.MM.yyyy HH:mm}" : c.Enabled ? "Henüz ayar yedeği alınmadı." : "";
+    }
+
+    private ConfigBackupSettings ReadCfg()
+    {
+        var c = ConfigBackup.Load();
+        c.Enabled = CfgOn.IsChecked == true;
+        c.Keep = Math.Max(1, (int)(CfgKeep.Value ?? 30));
+        var folder = CfgFolder.Text.Trim();
+        if (folder.Length > 0 && !Cloud.IsLocalPath(folder)) throw new ArgumentException("Klasör tam bir yol olmalıdır (ör. E:\\Yedek ya da \\\\nas\\yedek).");
+        c.Targets = (folder.Length > 0 ? new[] { folder } : Array.Empty<string>())
+            .Concat(CfgTargets.Children.OfType<CheckBox>().Where(x => x.IsChecked == true).Select(x => (string)x.Tag)).ToList();
+        if (CfgPass.Password.Length > 0 || CfgPass2.Password.Length > 0)
+        {
+            if (CfgPass.Password != CfgPass2.Password) throw new ArgumentException("Kurtarma parolaları aynı değil.");
+            if (CfgPass.Password.Length < ConfigBackup.MinPassword) throw new ArgumentException($"Kurtarma parolası en az {ConfigBackup.MinPassword} karakter olmalıdır.");
+            c.PasswordEnc = Secrets.Protect(CfgPass.Password);
+        }
+        if (c.Enabled && c.Targets.Count == 0) throw new ArgumentException("Ayar yedeğinin yazılacağı klasörü ya da en az bir hedefi seçin.");
+        if (c.Enabled && c.PasswordEnc == null) throw new ArgumentException("Kurtarma parolasını belirleyin.");
+        return c;
+    }
+
+    private void PickCfgFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var d = new OpenFolderDialog { Title = "Ayar yedeklerinin yazılacağı klasör" };
+        if (d.ShowDialog(Ui.Owner(this)) == true) CfgFolder.Text = d.FolderName;
+    }
+
+    private void SaveCfg_Click(object sender, RoutedEventArgs e) => Ui.Guard(() =>
+    {
+        ConfigBackup.Save(ReadCfg());
+        CfgPass.Password = CfgPass2.Password = "";
+        LoadCfg();
+        CfgResult.Text = "Kaydedildi. " + CfgResult.Text;
+        return Task.CompletedTask;
+    });
+
+    private void RunCfg_Click(object sender, RoutedEventArgs e) => Ui.Guard(async () =>
+    {
+        var c = ReadCfg();
+        if (c.Targets.Count == 0) throw new ArgumentException("Ayar yedeğinin yazılacağı klasörü ya da en az bir hedefi seçin.");
+        if (c.PasswordEnc == null) throw new ArgumentException("Kurtarma parolasını belirleyin.");
+        ConfigBackup.Save(c);
+        CfgPass.Password = CfgPass2.Password = "";
+        CfgResult.Text = "Ayar yedeği alınıyor...";
+        var name = await Task.Run(() => ConfigBackup.RunAsync(c, null, CancellationToken.None));
+        c = ConfigBackup.Load();
+        c.LastAt = DateTime.Now.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+        ConfigBackup.Save(c);
+        LoadCfg();
+        CfgResult.Text = $"Ayar yedeği alındı: {name}";
+    });
+
+    private void RestoreCfg_Click(object sender, RoutedEventArgs e) => Ui.Guard(async () =>
+    {
+        var d = new OpenFileDialog { Title = "Ayar yedeği", Filter = $"Backup360 ayar yedeği (*.{ConfigBackup.Extension})|*.{ConfigBackup.Extension}" };
+        if (d.ShowDialog(Ui.Owner(this)) != true) return;
+        var window = new PromptWindow("Kurtarma parolası", "Ayar yedeği alınırken belirlenen kurtarma parolası:", "", password: true) { Owner = Ui.Owner(this) };
+        if (window.ShowDialog() != true) return;
+        if (LiveFiles.ReadAll().Count > 0) throw new InvalidOperationException("Çalışan bir yedek var. Bitmesini bekleyip yeniden deneyin.");
+        if (!await Ui.Confirm("Bu bilgisayardaki tüm işler, hedefler, ayarlar ve geçmiş, ayar yedeğindekilerle değiştirilecek. Mevcut ayarlar veri klasörüne kopyalanır. Program ardından yeniden başlatılacak. Devam edilsin mi?")) return;
+        var password = window.Value;
+        var previous = await Task.Run(() => ConfigBackup.Restore(d.FileName, password));
+        await Ui.Info($"Ayarlar geri yüklendi. Önceki ayarlar şuraya kopyalandı:\n{previous}\n\nProgram yeniden başlatılıyor; giriş için ayar yedeğindeki kullanıcı adı ve parolayı kullanın.");
+        Process.Start(new ProcessStartInfo(AppPaths.ExePath) { UseShellExecute = false });
+        Application.Current.Shutdown();
+    });
 
     private SmtpSettings ReadMail()
     {
