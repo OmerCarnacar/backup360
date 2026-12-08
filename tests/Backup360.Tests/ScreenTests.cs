@@ -131,6 +131,18 @@ public class ScreenTests
         Db.Save(new Job { Name = "NAS Arşiv", Group = "Şube", Mode = "sync", SyncKind = "folder", Sources = new() { @"D:\Arsiv" }, Targets = new() { "nas" }, RemoteFolder = "" });
         Db.Save(new Job { Name = "SQL NAS", Mode = "sync", SyncKind = "sql", SyncFromJob = 2, Targets = new() { "nas" }, RemoteFolder = "SQL" });
         Page(typeof(FolderBackupPage), "isler.png");
+        {
+            // Yan menüdeki gruba tıklamak işin sayfasını açar.
+            var w = new MainWindow("admin") { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000, Top = -6000, ShowInTaskbar = false };
+            w.Show();
+            Pump(1500);
+            var folder = (WUI.NavigationViewItem)w.FindName("NavFolder");
+            var group = folder.MenuItems.OfType<WUI.NavigationViewItem>().Single(i => (string)i.Tag == "Dosyalar");
+            typeof(System.Windows.Controls.Primitives.ButtonBase).GetMethod("OnClick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(group, null);
+            Pump(1500);
+            if (!Tree(w).OfType<FolderBackupPage>().Any()) Errors.Add("Gruba tıklayınca Klasör Yedekleme sayfası açılmadı");
+            w.Close();
+        }
         File.Delete(liveFile);
         Shot(new MainWindow("admin"), "pano-genel.png", () => { }, 3000);
         Page(typeof(ExplorerPage), "gezgin.png");

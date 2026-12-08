@@ -12,6 +12,7 @@ public partial class MainWindow
         {
             var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
             yield return child;
+            if (child is Wpf.Ui.Controls.NavigationViewItem) continue;   // alt satırlar kendi başına boyanır
             foreach (var x in Tree(child)) yield return x;
         }
     }
@@ -19,7 +20,8 @@ public partial class MainWindow
     /// <summary>Seçili menü öğesini turuncu boyar.</summary>
     private void PaintMenu()
     {
-        foreach (var item in Nav.MenuItems.OfType<Wpf.Ui.Controls.NavigationViewItem>().Concat(Nav.FooterMenuItems.OfType<Wpf.Ui.Controls.NavigationViewItem>()))
+        var top = Nav.MenuItems.OfType<Wpf.Ui.Controls.NavigationViewItem>().Concat(Nav.FooterMenuItems.OfType<Wpf.Ui.Controls.NavigationViewItem>()).ToList();
+        foreach (var item in top.Concat(top.SelectMany(t => t.MenuItems.OfType<Wpf.Ui.Controls.NavigationViewItem>())))
         {
             var parts = Tree(item).ToList();
             var fill = parts.OfType<System.Windows.Controls.Border>().FirstOrDefault(b => b.CornerRadius.TopLeft > 0);
@@ -28,7 +30,7 @@ public partial class MainWindow
                 if (item.IsActive) fill.Background = SelectedBrush;
                 else fill.ClearValue(System.Windows.Controls.Border.BackgroundProperty);
             }
-            foreach (var text in parts.OfType<System.Windows.Controls.TextBlock>())
+            foreach (var text in parts.OfType<System.Windows.Controls.TextBlock>().Where(t => t.Parent is not System.Windows.Controls.Border))
             {
                 if (item.IsActive) text.Foreground = System.Windows.Media.Brushes.White;
                 else text.ClearValue(System.Windows.Controls.TextBlock.ForegroundProperty);
@@ -62,6 +64,7 @@ public partial class MainWindow
         {
             Db.CloseOrphanRuns(LiveFiles.ReadAll().Select(s => s.Key).ToHashSet());
             Nav.Navigate(typeof(DashboardPage));
+            StartSidebar();
             PaintMenu();
             try
             {
@@ -82,7 +85,10 @@ public partial class MainWindow
                 await Ui.Info("Zamanlanmış yedekler çalışmıyor." + nl + logon + nl + "Ayarlar → Zamanlanmış yedekler bölümünden Windows parolasını yeniden girin.", "Backup360: yedekler çalışmıyor");
             }
             if (ExitProcessOnClose && await UpdateCheck.LatestAsync() is { } latest && UpdateCheck.IsNewer(latest, AppInfo.Version))
+            {
                 Bar.Title += $"  ·  Yeni sürüm var: {latest} (Hakkında)";
+                ShowUpdateBadge(latest);
+            }
         };
     }
 }

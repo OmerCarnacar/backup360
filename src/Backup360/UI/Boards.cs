@@ -113,6 +113,8 @@ public abstract class JobsPageBase : BoardPage
         _section = section;
         Board.Setup(title, hint, "Henüz iş yok. Yeni iş ile başlayın.");
         Board.AddTop("Yeni iş", WUI.SymbolRegular.Add24, () => Ui.Guard(() => EditAsync(NewJob())), primary: true);
+        Loaded += (_, _) => _shown = this;
+        Unloaded += (_, _) => { if (_shown == this) _shown = null; };
     }
 
     private Job NewJob() => _section switch
@@ -123,13 +125,27 @@ public abstract class JobsPageBase : BoardPage
         _ => new Job { Mode = "mirror", DatedOutput = "folder" },
     };
 
-    private bool Belongs(Job j) => _section switch
+    private bool Belongs(Job j) => SectionOf(j) == _section;
+
+    /// <summary>İşin hangi sayfada (ve yan menünün hangi satırında) listelendiği.</summary>
+    public static string SectionOf(Job j) => j.Mode switch
     {
-        "sql" => j.Mode == "database",
-        "folder-sync" => j.Mode == "sync" && j.SyncKind == "folder",
-        "sql-sync" => j.Mode == "sync" && j.SyncKind == "sql",
-        _ => j.Mode is "mirror" or "archive" or "dated",
+        "database" => "sql",
+        "sync" => j.SyncKind == "sql" ? "sql-sync" : "folder-sync",
+        _ => "folder",
     };
+
+    public string Section => _section;
+    private static JobsPageBase? _shown;
+    private static string? _pendingGroup;
+
+    /// <summary>Yan menüden bir gruba tıklanınca sayfa o grubun başına kayar.</summary>
+    public static bool ShowGroup(string section, string group)
+    {
+        if (_shown?.Section == section && _shown.IsLoaded) { _shown.Board.ScrollTo(group); return true; }
+        _pendingGroup = group;
+        return false;
+    }
 
     private static (WUI.SymbolRegular Icon, System.Windows.Media.Brush Accent) Look(Job j) => j.Mode switch
     {
@@ -171,6 +187,7 @@ public abstract class JobsPageBase : BoardPage
 
         Board.SetGroups(cards.GroupBy(c => c.Group, c => c.Card, StringComparer.OrdinalIgnoreCase),
             g => new CardAction("Grubu çalıştır", WUI.SymbolRegular.PlayCircle24, new RelayCommand(() => Ui.Guard(() => RunGroupAsync(g)))));
+        if (_pendingGroup is { } group) { _pendingGroup = null; Board.ScrollTo(group); }
         return Task.CompletedTask;
     }
 
