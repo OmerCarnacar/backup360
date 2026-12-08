@@ -149,9 +149,13 @@
                             <StackPanel Grid.Column="4"><TextBlock Text="Parola" Style="{StaticResource FieldLabel}" /><ui:PasswordBox x:Name="DbPassword" /></StackPanel>
                         </Grid>
                         <ui:InfoBar x:Name="DbSecurity" Title="Güvenlik uyarısı" IsOpen="False" IsClosable="True" Severity="Warning" Margin="0,12,0,0" />
-                        <CheckBox x:Name="DbAll" Content="Tüm kullanıcı veritabanları (yeni eklenenler otomatik dahil)" Margin="0,14,0,6" Checked="AnyChanged" Unchecked="AnyChanged" />
-                        <Border BorderThickness="1" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" CornerRadius="6" Height="250">
-                            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="DbList" Margin="8,2" /></ScrollViewer>
+                        <Grid Margin="0,14,0,6">
+                            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <CheckBox x:Name="DbAll" Content="Tüm kullanıcı veritabanları (yeni eklenenler otomatik dahil)" Checked="AnyChanged" Unchecked="AnyChanged" />
+                            <TextBlock x:Name="DbCount" Grid.Column="1" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                        </Grid>
+                        <Border BorderThickness="1" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}" CornerRadius="8" Height="236">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="DbList" Margin="10,4,6,4" /></ScrollViewer>
                         </Border>
                         <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                             <ui:Button x:Name="ScanButton" Content="Sunucuları tara" Icon="{ui:SymbolIcon Search24}" Margin="0,0,8,0" Click="Scan_Click" />
@@ -168,7 +172,7 @@
                                 <TextBlock Text="Ayrıca geri yükleyerek sına ve DBCC CHECKDB çalıştır (ağır: süre ve geçici olarak veritabanı kadar disk alanı gerekir)" TextWrapping="Wrap" />
                             </CheckBox>
                             <TextBlock Style="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="28,2,0,0"
-                                       Text="Bu kapalıyken de her yedek sınanır ve canlı veritabanına dokunulmaz: SQL Server yedeği sağlama toplamıyla (CHECKSUM) yazar, RESTORE VERIFYONLY ile baştan sona okur; arşiv de oluşturulduktan sonra açılıp denetlenir. Bozuk yedek hedefe gönderilmez." />
+                                       Text="Kapalıyken de her yedek CHECKSUM ve RESTORE VERIFYONLY ile sınanır; bozuk yedek gönderilmez." />
                             <TextBlock Text="Yedek klasörü (SQL Server'ın yazabildiği; uzak sunucuda UNC yolu. Boşsa sunucu varsayılanı)" Style="{StaticResource FieldLabel}" />
                             <ui:TextBox x:Name="DbDir" />
                             <TextBlock Text="Always On yedek replikası" Style="{StaticResource FieldLabel}" />

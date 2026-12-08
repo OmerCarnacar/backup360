@@ -8,6 +8,7 @@
                 <Image Source="pack://application:,,,/Backup360;component/Assets/logo.png" Width="104" Height="104" HorizontalAlignment="Left" RenderOptions.BitmapScalingMode="HighQuality" />
                 <TextBlock Text="Backup360" FontSize="32" FontWeight="SemiBold" Margin="0,12,0,2" />
                 <TextBlock x:Name="VersionText" Style="{StaticResource Muted}" />
+                <TextBlock x:Name="LatestText" Style="{StaticResource Muted}" Text="En son sürüm denetleniyor..." Margin="0,2,0,0" />
                 <TextBlock Text="Ücretsiz sürüm, para ile satılamaz" Style="{StaticResource Muted}" Margin="0,2,0,14" />
                 <TextBlock x:Name="AuthorText" FontSize="16" FontWeight="SemiBold" />
                 <StackPanel Orientation="Horizontal" Margin="0,6,0,10">

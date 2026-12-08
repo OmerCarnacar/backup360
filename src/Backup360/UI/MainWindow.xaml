@@ -16,7 +16,20 @@
                 <ui:ImageIcon Source="pack://application:,,,/Backup360;component/Assets/logo.png" />
             </ui:TitleBar.Icon>
         </ui:TitleBar>
-        <ui:NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Left" IsBackButtonVisible="Collapsed" IsPaneToggleVisible="True" OpenPaneLength="224">
+        <ui:NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Left" IsBackButtonVisible="Collapsed" IsPaneToggleVisible="True" OpenPaneLength="196">
+            <ui:NavigationView.Resources>
+                <!-- Sıkı yan menü: satırlar alçak, başlıklar arası boşluk az. -->
+                <Style TargetType="ui:NavigationViewItem" BasedOn="{StaticResource {x:Type ui:NavigationViewItem}}">
+                    <Setter Property="MinHeight" Value="30" />
+                    <Setter Property="Height" Value="32" />
+                    <Setter Property="Margin" Value="0,1,0,1" />
+                    <Setter Property="FontSize" Value="13" />
+                </Style>
+                <Style TargetType="ui:NavigationViewItemHeader" BasedOn="{StaticResource {x:Type ui:NavigationViewItemHeader}}">
+                    <Setter Property="Margin" Value="0,8,0,2" />
+                    <Setter Property="FontSize" Value="11" />
+                </Style>
+            </ui:NavigationView.Resources>
             <ui:NavigationView.MenuItems>
                 <ui:NavigationViewItem Content="Pano" Icon="{ui:SymbolIcon Home24}" TargetPageType="{x:Type p:DashboardPage}" />
                 <ui:NavigationViewItemHeader Text="YEDEKLEME" />

@@ -57,6 +57,8 @@ public static class ConfigBackup
             {
                 copy.Open();
                 source.BackupDatabase(copy);
+                // Windows oturum parolası ayar yedeğine girmez: yalnızca bu bilgisayarda ve bu hesapta geçerlidir.
+                Exec(copy, "DELETE FROM settings WHERE key='" + TaskPlanner.LogonSetting + "'");
                 ConvertSecrets(copy, Reveal);
             }
             var file = Path.Combine(directory, $"Backup360-ayarlar_{now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.{Extension}");
@@ -148,7 +150,7 @@ public static class ConfigBackup
                     if ((long)tables.ExecuteScalar()! != 3) throw new InvalidOperationException("Dosya bir Backup360 ayar yedeği değil.");
                 ConvertSecrets(c, Conceal);
                 // Bu bilgisayarda görevler yeniden kurulsun; geçmişteki saatler için iş başlatılmasın.
-                Exec(c, "DELETE FROM settings WHERE key='exe_path' OR key LIKE 'sched_since:%'");
+                Exec(c, "DELETE FROM settings WHERE key='exe_path' OR key LIKE 'sched_since:%' OR key='" + TaskPlanner.LogonSetting + "'");
             }
 
             var previous = Path.Combine(AppPaths.DataDir, $"backup360.onceki-{DateTime.Now:yyyyMMdd-HHmmss}.db");

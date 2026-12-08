@@ -81,7 +81,7 @@ public partial class JobEditorWindow
         DbUser.Text = job.DbUser;
         DbPassword.PlaceholderText = job.DbPasswordEnc != null ? "Değiştirmek için yazın" : "Parola";
         DbAll.IsChecked = job.DbAll;
-        foreach (var n in job.DbNames) AddDb(n, n, true);
+        foreach (var n in job.DbNames) AddDb(n, true);
         DbType.SelectedIndex = Math.Max(0, Array.IndexOf(DbTypes, job.DbType));
         DbCopyOnly.IsChecked = job.DbCopyOnly;
         DbRestoreTest.IsChecked = job.DbRestoreTest;
@@ -109,19 +109,63 @@ public partial class JobEditorWindow
 
     private string Engine => Engines[Math.Max(0, DbEngine.SelectedIndex)];
 
-    /// <summary>Sıkı satır: adın yanında Always On bilgisi soluk ve küçük yazılır; liste bir bakışta taranır.</summary>
-    private void AddDb(string name, string label, bool check)
+    /// <summary>
+    /// Veritabanı satırı: ad solda, Always On grubu ve rol/eşitleme durumu sağda renkli etiketlerle. Satır
+    /// yüksekliği sabittir; onay kutuları üst üste binmez. Seçili satırın adı kalın yazılır.
+    /// </summary>
+    private void AddDb(string name, bool check, DbInfo? info = null)
     {
-        var text = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
-        text.Inlines.Add(new System.Windows.Documents.Run(name));
-        var detail = label.StartsWith(name, StringComparison.Ordinal) ? label[name.Length..].Trim() : "";
-        if (detail.Length > 0)
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var title = new TextBlock { Text = name, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = name };
+        row.Children.Add(title);
+
+        var tags = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 4, 0) };
+        if (info is { InAg: true })
         {
-            var info = new System.Windows.Documents.Run("   " + detail.Trim('[', ']')) { FontSize = 11.5 };
-            info.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "TextFillColorSecondaryBrush");
-            text.Inlines.Add(info);
+            var group = new TextBlock { Text = info.AgName, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) };
+            group.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+            tags.Children.Add(group);
+            tags.Children.Add(info.Role switch
+            {
+                "PRIMARY" => Pill("Birincil", Fmt.Success),
+                "SECONDARY" => Pill("İkincil", Fmt.Indigo),
+                _ => Pill(info.Role ?? "Bilinmiyor", Fmt.Neutral),
+            });
+            if (info.SyncState is "SYNCHRONIZING") tags.Children.Add(Pill("Eşitleniyor", Fmt.Warning));
+            else if (info.SyncState is "NOT SYNCHRONIZING" or "REVERTING" or "INITIALIZING") tags.Children.Add(Pill("Eşitlenmiyor", Fmt.Danger));
         }
-        DbList.Children.Add(new CheckBox { Content = text, Tag = name, IsChecked = check, MinHeight = 0, Padding = new Thickness(6, 0, 0, 0), Margin = new Thickness(0, 0, 0, 0) });
+        Grid.SetColumn(tags, 1);
+        row.Children.Add(tags);
+
+        var box = new CheckBox
+        {
+            Content = row, Tag = name, IsChecked = check, Height = 32, Margin = new Thickness(0, 1, 0, 1), Padding = new Thickness(8, 0, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        void Mark() { title.FontWeight = box.IsChecked == true ? FontWeights.SemiBold : FontWeights.Normal; CountDbs(); }
+        box.Checked += (_, _) => Mark();
+        box.Unchecked += (_, _) => Mark();
+        DbList.Children.Add(box);
+        Mark();
+    }
+
+    private static Border Pill(string text, System.Windows.Media.Brush brush)
+    {
+        var color = (brush as System.Windows.Media.SolidColorBrush)?.Color ?? System.Windows.Media.Colors.Gray;
+        return new Border
+        {
+            CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 1, 8, 2), Margin = new Thickness(4, 0, 0, 0),
+            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(46, color.R, color.G, color.B)),
+            Child = new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = brush },
+        };
+    }
+
+    private void CountDbs()
+    {
+        var all = DbList.Children.OfType<CheckBox>().ToList();
+        DbCount.Text = all.Count == 0 ? "" : $"{all.Count(c => c.IsChecked == true)} / {all.Count} seçili";
     }
 
     private void AnyChanged(object sender, RoutedEventArgs e) => Sync();
@@ -271,7 +315,7 @@ public partial class JobEditorWindow
             {
                 var all = await MsSql.ListAsync(probe, CancellationToken.None);
                 DbList.Children.Clear();
-                foreach (var d in all) AddDb(d.Name, d.Label, chosen.Contains(d.Name));
+                foreach (var d in all) AddDb(d.Name, chosen.Contains(d.Name), d);
                 DbMessage.Text = $"{all.Count} veritabanı, {all.Count(d => d.InAg)} tanesi Always On'da.";
                 var notes = await MsSql.SecurityNotesAsync(probe, CancellationToken.None);
                 DbSecurity.Message = string.Join(" ", notes);
@@ -281,14 +325,14 @@ public partial class JobEditorWindow
             {
                 var all = await MySqlEngine.ListAsync(probe, CancellationToken.None);
                 DbList.Children.Clear();
-                foreach (var n in all) AddDb(n, n, chosen.Contains(n));
+                foreach (var n in all) AddDb(n, chosen.Contains(n));
                 DbMessage.Text = $"{all.Count} veritabanı.";
             }
             else if (Engine == "postgres")
             {
                 var all = await PostgresEngine.ListAsync(probe, CancellationToken.None);
                 DbList.Children.Clear();
-                foreach (var n in all) AddDb(n, n, chosen.Contains(n));
+                foreach (var n in all) AddDb(n, chosen.Contains(n));
                 DbMessage.Text = $"{all.Count} veritabanı.";
             }
             else DbMessage.Text = "Bu motor için veritabanı dosyasını ekleyin.";
@@ -303,7 +347,7 @@ public partial class JobEditorWindow
     private void AddSqlite_Click(object sender, RoutedEventArgs e)
     {
         var d = new OpenFileDialog { Multiselect = true, Title = "Veritabanı dosyaları", Filter = "Veritabanı|*.db;*.sqlite;*.sqlite3;*.db3;*.fdb;*.gdb|Tüm dosyalar|*.*" };
-        if (d.ShowDialog(this) == true) foreach (var f in d.FileNames) AddDb(f, f, true);
+        if (d.ShowDialog(this) == true) foreach (var f in d.FileNames) AddDb(f, true);
     }
 
     private async void Save_Click(object sender, RoutedEventArgs e)

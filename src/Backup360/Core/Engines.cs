@@ -262,16 +262,89 @@ public static class TaskPlanner
 
     private static string Quote(string s) => "'" + s.Replace("'", "''") + "'";
 
-    private static async Task PowerShellAsync(string script)
+    private static async Task PowerShellAsync(string script, string? password = null)
     {
         // Sondaki "exit 0": gerçek hata betiği durdurur (Stop) ve buraya gelinmez; bastırılmış bir
         // "bulunamadı" ise çıkış kodunu bozmaz.
         var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes("$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';" + script.TrimEnd().TrimEnd(';') + ";exit 0"));
+        // Parola komut satırına yazılmaz (süreç listesinde görünürdü); yalnızca bu sürecin ortamına verilir.
+        var env = password == null ? null : new Dictionary<string, string> { [PasswordVariable] = password };
         var (code, text) = await Proc.RunAsync("powershell.exe",
-            new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded }, null, CancellationToken.None);
+            new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded }, null, CancellationToken.None, env: env);
         if (code == 0) return;
         var detail = string.Join(" ", text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(4));
-        throw new InvalidOperationException("Zamanlama kaydedilemedi: " + (detail.Length > 0 ? detail : $"Windows Görev Zamanlayıcı yanıt vermedi (kod {code})."));
+        throw new InvalidOperationException("Zamanlama kaydedilemedi: " + (ExplainLogon(detail) ?? (detail.Length > 0 ? detail : $"Windows Görev Zamanlayıcı yanıt vermedi (kod {code}).")));
+    }
+
+    // ---- Oturum kapalıyken çalışma ----------------------------------------------------------------
+    // Varsayılan olarak görevler yalnızca kullanıcı oturum açıkken çalışır. Sunucuda oturum kapatılınca ya da
+    // yeniden başlatmadan sonra kimse oturum açmazsa yedek alınmaz. Windows parolası verilirse görevler
+    // "oturum açılmasa da çalıştır" olarak kaydedilir; parola Windows'un görev deposunda ve DPAPI ile
+    // şifrelenmiş olarak bu programda durur (zamanlama değişince görevler yeniden kaydedilebilsin diye).
+
+    private const string PasswordVariable = "BACKUP360_TASK_PASSWORD";
+    public const string LogonSetting = "task_password";
+
+    /// <summary>Görevler oturum kapalıyken de çalışacak şekilde mi kaydediliyor?</summary>
+    public static bool RunsLoggedOff => Db.GetSetting(LogonSetting) is { Length: > 0 };
+
+    public static string CurrentAccount => System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+
+    private static string? StoredPassword()
+    {
+        // Ayar okunamazsa (veritabanı henüz yok ya da parola bu hesapta çözülemiyor) görev oturum açıkken çalışacak şekilde kaydedilir.
+        try { return Secrets.Unprotect(Db.GetSetting(LogonSetting)); }
+        catch (Exception e) when (e is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException) { return null; }
+    }
+
+    /// <summary>Görev Zamanlayıcı'nın oturum hatalarını anlaşılır Türkçeye çevirir.</summary>
+    public static string? ExplainLogon(string detail)
+    {
+        if (detail.Contains("user name or password is incorrect", StringComparison.OrdinalIgnoreCase) || detail.Contains("Kullanıcı adı veya parola", StringComparison.CurrentCultureIgnoreCase)
+            || detail.Contains("0x8007052E", StringComparison.OrdinalIgnoreCase))
+            return $"Windows parolası yanlış ({CurrentAccount}). Bu hesabın Windows'ta oturum açarken kullandığı parolayı girin.";
+        if (detail.Contains("requested logon type", StringComparison.OrdinalIgnoreCase) || detail.Contains("istenen oturum açma türü", StringComparison.OrdinalIgnoreCase)
+            || detail.Contains("0x80070569", StringComparison.OrdinalIgnoreCase))
+            return $"{CurrentAccount} hesabının \"Toplu iş olarak oturum açma\" (Log on as a batch job) hakkı yok. Sunucu yöneticisi bu hakkı yerel güvenlik ilkesinden (secpol.msc → Kullanıcı Hakları Ataması) versin ya da hesabı Yöneticiler grubuna eklesin.";
+        return null;
+    }
+
+    /// <summary>
+    /// Parola verilirse görevler oturum kapalıyken de çalışacak şekilde, null verilirse yalnızca oturum açıkken
+    /// çalışacak şekilde yeniden kaydedilir. Parola yanlışsa hiçbir görev değişmez ve hata fırlatılır.
+    /// </summary>
+    public static async Task SetLogonAsync(string? password)
+    {
+        var previous = Db.GetSetting(LogonSetting);
+        Db.SetSetting(LogonSetting, password == null ? "" : Secrets.Protect(password));
+        try
+        {
+            // Önce koruma görevi: parola yanlışsa burada durulur, diğer görevler eski hâlinde kalır.
+            await SaveGuardAsync(RansomGuard.Enabled, GuardMinutes);
+            await ReapplyAllAsync();
+            // Parola yeniden girildi: "görevler başlatılamıyor" kaydı kapanır.
+            Problems.ResolveItem("logon", "Windows oturumu");
+        }
+        catch
+        {
+            Db.SetSetting(LogonSetting, previous ?? "");
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Görevlerin son sonucu oturum hatasıysa (parola değişmiş ya da hak kaldırılmış) açıklaması; sorun yoksa null.
+    /// Bu durumda hiçbir yedek ve koruma görevi çalışmaz; ancak program açılınca fark edilebilir.
+    /// </summary>
+    public static async Task<string?> LogonProblemAsync()
+    {
+        var script = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;" +
+                     "Get-ScheduledTask -TaskName 'Backup360-*' -ErrorAction SilentlyContinue | Get-ScheduledTaskInfo | ForEach-Object { '0x{0:X8}' -f $_.LastTaskResult }";
+        var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+        var (_, text) = await Proc.RunAsync("powershell.exe", new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded }, null, CancellationToken.None);
+        foreach (var code in new[] { "0x8007052E", "0x80070569" })
+            if (text.Contains(code, StringComparison.OrdinalIgnoreCase)) return ExplainLogon(code);
+        return null;
     }
 
     private static string Trigger(Schedule s) => s.Type switch
@@ -283,8 +356,15 @@ public static class TaskPlanner
         _ => throw new ArgumentException("Geçersiz zamanlama."),
     };
 
+    /// <summary>Kayıt komutu: parola varsa oturum kapalıyken de çalışır, yoksa yalnızca oturum açıkken.</summary>
+    private static string Register(string taskName) => StoredPassword() is null
+        ? $"$p = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited; " +
+          $"Register-ScheduledTask -TaskName {Quote(taskName)} -Action $a -Trigger $t -Settings $o -Principal $p -Force | Out-Null"
+        : $"Register-ScheduledTask -TaskName {Quote(taskName)} -Action $a -Trigger $t -Settings $o -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -Password $env:{PasswordVariable} -RunLevel Limited -Force | Out-Null";
+
     public static async Task ApplyAsync(string taskName, string arguments, Schedule s)
     {
+        var password = StoredPassword();
         if (s.Type == "none")
         {
             await RemoveAsync(taskName);
@@ -298,9 +378,8 @@ public static class TaskPlanner
             $a = New-ScheduledTaskAction -Execute {Quote(AppPaths.ExePath)} -Argument {Quote(arguments)} -WorkingDirectory {Quote(AppPaths.BaseDir.TrimEnd('\\'))};
             $t = {Trigger(s)};
             $o = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 0);
-            $p = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited;
-            Register-ScheduledTask -TaskName {Quote(taskName)} -Action $a -Trigger $t -Settings $o -Principal $p -Force | Out-Null
-            """);
+            {Register(taskName)}
+            """, password);
     }
 
     /// <summary>Görevi kaldırır. Görev zaten yoksa (zamanlaması "Elle" olan iş) hata sayılmaz.</summary>
@@ -449,10 +528,16 @@ public static class TaskPlanner
     public static async Task ResyncIfMovedAsync()
     {
         if (string.Equals(Db.GetSetting("exe_path"), AppPaths.ExePath, StringComparison.OrdinalIgnoreCase)) return;
+        await ReapplyAllAsync();
+        if (Db.GetSetting("guard_minutes") != null) await SaveGuardAsync(RansomGuard.Enabled, GuardMinutes);
+        Db.SetSetting("exe_path", AppPaths.ExePath);
+    }
+
+    /// <summary>Tüm iş, kural ve denetim görevlerini güncel ayarlarla yeniden kaydeder.</summary>
+    private static async Task ReapplyAllAsync()
+    {
         foreach (var j in Db.Jobs()) await ApplyAsync(j);
         foreach (var r in Db.Rules()) await ApplyAsync(r);
         if (Db.GetSetting("audit_schedule") != null) await ApplyAuditAsync();
-        if (Db.GetSetting("guard_minutes") != null) await SaveGuardAsync(RansomGuard.Enabled, GuardMinutes);
-        Db.SetSetting("exe_path", AppPaths.ExePath);
     }
 }

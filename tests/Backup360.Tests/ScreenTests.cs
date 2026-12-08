@@ -167,8 +167,10 @@ public class ScreenTests
         var addDb = typeof(JobEditorWindow).GetMethod("AddDb", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
         foreach (var (n, ag) in new[] { ("ERP", true), ("ERP_Arsiv", true), ("ERP_TicketDB", true), ("ERPKPI", true), ("Muhasebe", true), ("Personel", false), ("Raporlar", false), ("Stok", true), ("Uretim", true), ("Web", false) })
         {
-            var info = new DbInfo(n, "ONLINE", "FULL", ag, ag ? "AG_SQL" : null, ag ? "PRIMARY" : null, ag ? "SYNCHRONIZED" : null, true);
-            addDb.Invoke(sqlEditor, new object[] { info.Name, info.Label, n is "ERP" or "Stok" });
+            var role = n is "Uretim" ? "SECONDARY" : "PRIMARY";
+            var sync = n is "ERPKPI" ? "SYNCHRONIZING" : "SYNCHRONIZED";
+            var info = new DbInfo(n, "ONLINE", "FULL", ag, ag ? "AG_SQL" : null, ag ? role : null, ag ? sync : null, true);
+            addDb.Invoke(sqlEditor, new object?[] { info.Name, n is "ERP" or "Stok", info });
         }
         Shot(sqlEditor, "is-veritabani.png", null, 900);
         Shot(new SyncEditorWindow(new Job { Mode = "sync", SyncKind = "sql", RemoteFolder = "SQL" }, targets), "esitleme-duzenle.png");

@@ -22,6 +22,22 @@
             </StackPanel>
         </ui:Card>
 
+        <TextBlock Text="Zamanlanmış yedekler" Style="{StaticResource Section}" />
+        <ui:Card Padding="18" VerticalContentAlignment="Top">
+            <StackPanel>
+                <TextBlock x:Name="LogonState" FontWeight="SemiBold" TextWrapping="Wrap" />
+                <TextBlock Style="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
+                           Text="Yedekler Windows Görev Zamanlayıcı ile çalışır; program kapalı olsa da zamanı gelince başlar. Sunucuda oturum kapatılsa ya da yeniden başlatmadan sonra kimse oturum açmasa da çalışmaları için bu hesabın Windows parolasını girin. Parola Windows'un görev deposunda ve bu programda yalnızca bu hesabın çözebileceği şifreyle saklanır; ayar yedeğine girmez. Windows parolası değişirse burada yeniden girin." />
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="280" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <ui:PasswordBox x:Name="LogonPass" PlaceholderText="Windows parolası" />
+                    <ui:Button Grid.Column="1" Content="Oturum kapalıyken de çalıştır" Icon="{ui:SymbolIcon LockClosed24}" Appearance="Primary" Margin="8,0,0,0" Click="LogonOn_Click" />
+                    <ui:Button Grid.Column="2" x:Name="LogonOffButton" Content="Yalnızca oturum açıkken" Margin="8,0,0,0" Click="LogonOff_Click" />
+                </Grid>
+                <TextBlock x:Name="LogonResult" TextWrapping="Wrap" Margin="0,8,0,0" />
+            </StackPanel>
+        </ui:Card>
+
         <TextBlock Text="E-posta bildirimleri (SMTP)" Style="{StaticResource Section}" />
         <ui:Card Padding="18">
             <StackPanel>

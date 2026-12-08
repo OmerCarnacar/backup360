@@ -50,7 +50,7 @@ public partial class MainWindow
         InitializeComponent();
         Ui.FitToScreen(this);
         if (ExitProcessOnClose) WindowState = System.Windows.WindowState.Maximized;
-        Bar.Title = $"Backup360  ·  {user}";
+        Bar.Title = $"Backup360 {AppInfo.Version}  ·  {user}";
         Nav.Navigated += (_, _) => Dispatcher.BeginInvoke(PaintMenu, System.Windows.Threading.DispatcherPriority.Loaded);
         Closing += (_, e) =>
         {
@@ -73,6 +73,16 @@ public partial class MainWindow
                 }
             }
             catch (InvalidOperationException e) { await Ui.Info(e.Message); }
+            // Windows parolası değiştiyse görevler (koruma görevi dahil) hiç başlamaz; bunu ancak program fark edebilir.
+            if (ExitProcessOnClose && await TaskPlanner.LogonProblemAsync() is { } logon)
+            {
+                Problems.Open("logon", 0, "Zamanlanmış yedekler", "Windows oturumu", Problems.Error,
+                    "Zamanlanmış görevler başlatılamıyor, yedek alınmıyor: " + logon + " Ayarlar → Zamanlanmış yedekler bölümünden parolayı yeniden girin.");
+                var nl = Environment.NewLine + Environment.NewLine;
+                await Ui.Info("Zamanlanmış yedekler çalışmıyor." + nl + logon + nl + "Ayarlar → Zamanlanmış yedekler bölümünden Windows parolasını yeniden girin.", "Backup360: yedekler çalışmıyor");
+            }
+            if (ExitProcessOnClose && await UpdateCheck.LatestAsync() is { } latest && UpdateCheck.IsNewer(latest, AppInfo.Version))
+                Bar.Title += $"  ·  Yeni sürüm var: {latest} (Hakkında)";
         };
     }
 }

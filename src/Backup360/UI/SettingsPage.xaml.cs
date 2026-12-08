@@ -25,8 +25,60 @@ public partial class SettingsPage
         }
     }
 
+    private void ShowLogon()
+    {
+        var on = TaskPlanner.RunsLoggedOff;
+        LogonState.Text = on
+            ? $"Görevler oturum kapalıyken de çalışıyor ({TaskPlanner.CurrentAccount})."
+            : $"Görevler yalnızca {TaskPlanner.CurrentAccount} oturum açıkken çalışıyor. Sunucuda oturum kapatılırsa yedek alınmaz.";
+        LogonState.Foreground = on ? Fmt.Success : Fmt.Warning;
+        LogonOffButton.IsEnabled = on;
+    }
+
+    private async Task ApplyLogonAsync(string? password, string done)
+    {
+        LogonResult.Text = "Görevler yeniden kaydediliyor...";
+        LogonResult.ClearValue(TextBlock.ForegroundProperty);
+        IsEnabled = false;
+        try
+        {
+            await TaskPlanner.SetLogonAsync(password);
+            LogonPass.Password = "";
+            LogonResult.Text = done;
+            LogonResult.Foreground = Fmt.Success;
+        }
+        catch (InvalidOperationException x)
+        {
+            LogonResult.Text = x.Message;
+            LogonResult.Foreground = Fmt.Danger;
+        }
+        finally
+        {
+            IsEnabled = true;
+            ShowLogon();
+        }
+    }
+
+    private async void LogonOn_Click(object sender, RoutedEventArgs e)
+    {
+        if (LogonPass.Password.Length == 0)
+        {
+            LogonResult.Text = $"{TaskPlanner.CurrentAccount} hesabının Windows parolasını yazın.";
+            LogonResult.Foreground = Fmt.Warning;
+            return;
+        }
+        await ApplyLogonAsync(LogonPass.Password, "Tamam. Tüm görevler oturum kapalıyken de çalışacak şekilde kaydedildi.");
+    }
+
+    private async void LogonOff_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await Ui.Confirm("Görevler yalnızca oturum açıkken çalışacak. Sunucuda oturum kapatılırsa yedek alınmaz. Devam edilsin mi?")) return;
+        await ApplyLogonAsync(null, "Görevler yalnızca oturum açıkken çalışacak şekilde kaydedildi; saklanan Windows parolası silindi.");
+    }
+
     private void Reload()
     {
+        ShowLogon();
         _loading = true;
         ThemeBox.SelectedIndex = ThemeService.IsDark ? 0 : 1;
         _loading = false;

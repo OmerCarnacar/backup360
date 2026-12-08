@@ -70,6 +70,9 @@ internal static class Program
     {
         if (args.Length >= 3 && args[0] == "--alert")
         {
+            // Oturum kapalıyken çalışan görevde ekran yoktur; görünmeyen pencere süreci sonsuza dek bekletirdi.
+            // Uyarı zaten Sorunlar'a ve e-postaya gider.
+            if (!Environment.UserInteractive) return 0;
             var what = args.Length == 4 && args[3] == "ransom" ? "Kaynak klasörlerde fidye yazılımı (şifreleme) belirtisi bulundu. Yedekleme durduruldu; sağlam yedeklere dokunulmadı. Bilgisayarı ağdan ayırıp kontrol edin."
                 : args.Length == 4 ? "Hedefteki yedeklerde sorun bulundu." : $"{args[1]} işinin yedeği bozuk çıktı ve gönderilmedi.";
             MessageBox.Show($"{what}\n\n{args[2]}\n\nAyrıntı için Backup360 Yedek Sağlığı ve Geçmiş sayfalarına bakın.", "Backup360: YEDEK BOZUK",

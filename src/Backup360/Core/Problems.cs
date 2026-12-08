@@ -66,6 +66,8 @@ public static class Problems
     public static (string Text, string Go) Advice(string message)
     {
         bool Has(params string[] parts) => parts.Any(p => message.Contains(p, StringComparison.OrdinalIgnoreCase));
+        if (Has("Zamanlanmış görevler başlatılamıyor"))
+            return ("Windows parolası değişmiş ya da hesabın toplu iş hakkı kaldırılmış; hiçbir zamanlanmış yedek çalışmıyor. Ayarlar → Zamanlanmış yedekler bölümünden Windows parolasını yeniden girin.", GoSettings);
         if (Has("diskinde yer yetersiz", "diski dolmak üzere"))
             return ("Diskte yer açın: gereksiz dosyaları ya da eski yedekleri silin, işlerin saklanacak yedek sayısını azaltın veya Ayarlar'dan geçici klasörü daha boş bir diske alın. Alan açılınca kayıt kendiliğinden kapanır.", GoSettings);
         if (Has("Ayar yedeği alınamadı"))
