@@ -1,3 +1,8 @@
+## 2026.12.08.1135
+
+### Eklendi
+- **Yan menü rozetleri:** Klasör/SQL Yedekleme ve Eşitleme satırlarında iş sayısı görünür; çalışan iş varsa yeşil, son çalışması başarısız iş varsa kırmızıdır. Pano'da çalışan iş sayısı, Sorunlar'da açık sorun sayısı (hata kırmızı, uyarı turuncu), Hakkında'da yeni sürüm rozeti çıkar
+- **Gruplar yan menüde:** Birden fazla grubu olan bölümün altında gruplar kendi iş sayılarıyla listelenir; gruba tıklayınca sayfa açılır ve o grubun başına kayar
 ## 2026.12.08.1120
 
 ### Eklendi
