@@ -1,3 +1,12 @@
+## 2026.12.08.1120
+
+### Eklendi
+- **Oturum kapalıyken yedek:** Ayarlar → Zamanlanmış yedekler bölümünde Windows parolası girilirse zamanlanmış işler, koruma ve sağlık görevleri oturum kapalıyken de çalışır. Parola bu bilgisayarda şifreli saklanır, ayar yedeğine girmez. Windows parolası değişip görevler başlatılamazsa program açılışta uyarır ve Sorunlar'a ekler
+- **Sürüm bilgisi:** Pencere başlığında kullanılan sürüm görünür. GitHub'da daha yeni sürüm varsa başlıkta ve Hakkında sayfasında belirtilir
+
+### Değişti
+- Veritabanı listesi yenilendi: satırlar üst üste binmez, Always On rolü (Birincil/İkincil) ve eşitleme sorunu renkli etiketlerle sağda görünür, seçili veritabanı sayısı gösterilir
+- Sol menü daha sıkı
 ## 2026.12.08.0842
 
 ### Eklendi
