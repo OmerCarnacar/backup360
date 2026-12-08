@@ -1,3 +1,13 @@
+## 2026.12.08.0842
+
+### Eklendi
+- **Kaynak izleme:** Çalışan her iş 5 saniyede bir sistem CPU'su, Backup360 ve araçlarının CPU payı, GPU, bellek ve disk hızını ölçer. Değerler panodaki canlı kartta görünür; %75 üstü turuncu, %90 üstü kırmızıdır. %90 üstü 15 saniye sürerse kartta "Aşırı CPU/GPU" etiketi çıkar ve başlangıcı ile bitişi iş günlüğüne yazılır. İş sonunda ortalama ve en yüksek değerler günlüğe eklenir, ölçümler çalışma kaydıyla saklanır
+- **Disk alanı denetimi:** Her işin başında ve koruma görevinde yedeğin yazıldığı diskler (geçici klasör, SQL Server yedek klasörü, yerel hedefler) denetlenir. Boş alan son yedeklerin iki katından azsa "yer yetersiz", 5 GB ya da %10'un altındaysa "dolmak üzere" olarak Sorunlar'a düşer ve e-posta bir kez gider; alan açılınca kendiliğinden kapanır. Yedek bu yüzden durdurulmaz
+- **Güncelleyen kurulum:** Kurulum, zamanlanmış görevlerin kullandığı ya da önceden kurulmuş Backup360'ı bulur ve o klasörü yerinde günceller; işler, hedefler ve geçmiş korunur. Yedek çalışırken kurulum durur. Güncellemeden önce eski exe'nin ve ayar veritabanının kopyası alınır
+
+### Değişti
+- Veritabanı listesi sıklaştırıldı: aynı alanda üç kat fazla veritabanı görünür, Always On bilgisi soluk yazılır
+- Yeni SQL işinde "geri yükleyerek sına" kapalı gelir. Kapalıyken de her yedek CHECKSUM, RESTORE VERIFYONLY ve arşiv denetimiyle sınanır; bu ekranda açıklanır
 ## 2026.12.07.1543
 
 ### Eklendi
