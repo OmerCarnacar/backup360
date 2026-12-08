@@ -117,7 +117,7 @@ public abstract class JobsPageBase : BoardPage
 
     private Job NewJob() => _section switch
     {
-        "sql" => new Job { Mode = "database", DbPort = 1433, DbRestoreTest = true },
+        "sql" => new Job { Mode = "database", DbPort = 1433 },   // Geri yükleme sınavı ağırdır; kullanıcı isterse açar.
         "folder-sync" => new Job { Mode = "sync", SyncKind = "folder", RemoteFolder = "", MirrorDelete = true },
         "sql-sync" => new Job { Mode = "sync", SyncKind = "sql", RemoteFolder = "SQL-Yedekler", MirrorDelete = true },
         _ => new Job { Mode = "mirror", DatedOutput = "folder" },

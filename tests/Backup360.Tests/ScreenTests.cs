@@ -163,7 +163,13 @@ public class ScreenTests
         var fresh = new Job { Mode = "mirror", DatedOutput = "folder" };
         Tab(fresh, 0, "is-gonderim.png");
         Tab(job, 2, "is-sikistirma.png");
-        var sqlEditor = new JobEditorWindow(new Job { Mode = "database", DbServer = "SQLAG-LISTENER" }, targets, "sql");
+        var sqlEditor = new JobEditorWindow(new Job { Mode = "database", DbServer = "SQLAG-LISTENER", DbAll = false }, targets, "sql");
+        var addDb = typeof(JobEditorWindow).GetMethod("AddDb", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        foreach (var (n, ag) in new[] { ("ERP", true), ("ERP_Arsiv", true), ("ERP_TicketDB", true), ("ERPKPI", true), ("Muhasebe", true), ("Personel", false), ("Raporlar", false), ("Stok", true), ("Uretim", true), ("Web", false) })
+        {
+            var info = new DbInfo(n, "ONLINE", "FULL", ag, ag ? "AG_SQL" : null, ag ? "PRIMARY" : null, ag ? "SYNCHRONIZED" : null, true);
+            addDb.Invoke(sqlEditor, new object[] { info.Name, info.Label, n is "ERP" or "Stok" });
+        }
         Shot(sqlEditor, "is-veritabani.png", null, 900);
         Shot(new SyncEditorWindow(new Job { Mode = "sync", SyncKind = "sql", RemoteFolder = "SQL" }, targets), "esitleme-duzenle.png");
         Tab(job, 3, "is-hedef.png");

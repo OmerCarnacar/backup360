@@ -35,6 +35,7 @@ public static class BackupRunner
         var runId = Db.StartRun("job", job.Id, job.Name);
         log.AttachRun(runId);
         var space = WorkFolder.Create(job, log.Write);
+        await CheckDiskAsync(job, log);
         var work = space.Work;
         var outcome = new Outcome("failed", "", 0);
         var started = DateTime.Now;
@@ -692,6 +693,25 @@ public static class BackupRunner
         {
             log.Write("  uyarı: Always On sağlığı okunamadı: " + e.Message);
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Yedeğin yazılacağı disklerde yeterli alan var mı: sorun günlüğe yazılır, Sorunlar'a düşer ve e-posta bir kez gider.
+    /// Yedek durdurulmaz; tahmin yanılabilir ve yedeğin alınması her zaman denenir.
+    /// </summary>
+    private static async Task CheckDiskAsync(Job job, RunLog log)
+    {
+        try
+        {
+            var (all, raised) = DiskSpace.Raise(Db.Jobs());
+            foreach (var i in all.Where(i => i.Uses.Contains(job.Name + ":", StringComparison.Ordinal)))
+                log.Write($"  {(i.Level == Problems.Error ? "Disk alanı yetersiz" : "Disk alanı azalıyor")}: {i.Message}");
+            foreach (var i in raised) await Notifier.ReportDiskAsync(i, log.Write);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException and not OperationCanceledException)
+        {
+            log.Write("  not: disk alanı denetlenemedi: " + RunLog.Describe(e));
         }
     }
 

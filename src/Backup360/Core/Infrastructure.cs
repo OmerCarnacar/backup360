@@ -71,6 +71,7 @@ public static class Proc
         foreach (var a in args) psi.ArgumentList.Add(a);
         if (env != null) foreach (var (k, v) in env) psi.Environment[k] = v;
         var p = Process.Start(psi) ?? throw new InvalidOperationException($"{Path.GetFileName(exe)} başlatılamadı.");
+        ResourceMonitor.Track(p);
         if (priority is { } level)
         {
             // Öncelik verilemezse (süreç hemen bittiyse ya da yetki yoksa) iş normal öncelikle sürer.
@@ -231,6 +232,14 @@ public sealed class LiveState
     public List<string> Log { get; set; } = new();
     public List<string> Transfers { get; set; } = new();
     public List<SendLine> Sending { get; set; } = new();
+    /// <summary>Son kaynak ölçümü (yüzde; disk MB/sn). Bilinmiyorsa -1.</summary>
+    public double Cpu { get; set; } = -1;
+    public double OwnCpu { get; set; } = -1;
+    public double Gpu { get; set; } = -1;
+    public double Memory { get; set; } = -1;
+    public double Disk { get; set; } = -1;
+    /// <summary>Şu an aşırı kullanılan kaynaklar (CPU, GPU, Bellek).</summary>
+    public List<string> Hot { get; set; } = new();
     public string Key => $"{Kind}-{RefId}";
 }
 
@@ -277,6 +286,10 @@ public sealed class RunLog : IDisposable
     // Çalışmaya ait ayrı günlük: kayıt numarası belli olana kadar satırlar bekletilir.
     private List<string>? _runBuffer;
     private StreamWriter? _runWriter;
+    private long _runId;
+    // Çalışma boyunca kaynak kullanımı ölçülür; aşırı kullanım günlüğe yazılır, ölçümler çalışmanın yanına saklanır.
+    private ResourceMonitor? _monitor;
+    private readonly HashSet<string> _hot = new();
 
     /// <summary>Çalışma başına günlük dosyalarının klasörü.</summary>
     public static string RunsDir => Directory.CreateDirectory(Path.Combine(AppPaths.LogDir, "calismalar")).FullName;
@@ -324,6 +337,7 @@ public sealed class RunLog : IDisposable
     {
         lock (_gate)
         {
+            _runId = runId;
             try
             {
                 PruneRunFiles();
@@ -338,7 +352,7 @@ public sealed class RunLog : IDisposable
     /// <summary>180 günden eski çalışma günlükleri silinir.</summary>
     private static void PruneRunFiles()
     {
-        foreach (var file in new DirectoryInfo(RunsDir).EnumerateFiles("*.log"))
+        foreach (var file in new DirectoryInfo(RunsDir).EnumerateFiles().Where(f => f.Name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || f.Name.EndsWith(".kaynak.json", StringComparison.OrdinalIgnoreCase)))
             if (file.LastWriteTime < DateTime.Now.AddDays(-180))
                 try { file.Delete(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
@@ -356,6 +370,26 @@ public sealed class RunLog : IDisposable
             _liveFile = Path.Combine(LiveFiles.Dir, $"{_live.Key}.json");
         }
         Write($"=== {title} ===");
+        if (kind.Length > 0) _monitor = new ResourceMonitor(OnSample);
+    }
+
+    private void OnSample(ResourceSample s)
+    {
+        var monitor = _monitor;
+        if (monitor == null) return;
+        var hot = ResourceMonitor.Hot(monitor.Samples);
+        foreach (var name in hot.Where(n => !_hot.Contains(n)).ToList())
+        {
+            _hot.Add(name);
+            var value = ResourceMonitor.Resources.First(r => r.Name == name).Pick(s);
+            Write($"  not: aşırı {name} kullanımı: %{value:0} (Backup360 ve araçlarının CPU payı %{s.Own:0}). Sunucu yavaşlıyorsa işte düşük etki modunu açın.");
+        }
+        foreach (var name in _hot.Where(n => !hot.Contains(n)).ToList())
+        {
+            _hot.Remove(name);
+            Write($"  not: {name} kullanımı normale döndü.");
+        }
+        Update(l => (l.Cpu, l.OwnCpu, l.Gpu, l.Memory, l.Disk, l.Hot) = (s.Cpu, s.Own, s.Gpu, s.Memory, s.DiskMbps, hot));
     }
 
     public void Write(string message)
@@ -440,6 +474,17 @@ public sealed class RunLog : IDisposable
 
     public void Dispose()
     {
+        if (_monitor is { } monitor)
+        {
+            _monitor = null;
+            monitor.Dispose();
+            var samples = monitor.Samples;
+            if (samples.Count > 0)
+            {
+                Write(ResourceMonitor.Summary(samples));
+                if (_runId > 0) ResourceMonitor.Save(_runId, samples);
+            }
+        }
         lock (_gate)
         {
             _writer?.Dispose();

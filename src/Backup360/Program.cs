@@ -161,6 +161,7 @@ internal static class Program
         }
 
         WarnOverdue();
+        WarnDisk();
         try { ConfigBackup.RunIfDueAsync(DateTime.Now, CancellationToken.None).GetAwaiter().GetResult(); }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
@@ -189,6 +190,24 @@ internal static class Program
         {
             using var log = new RunLog("Zamanlama", null);
             log.Write("HATA: Yedek gecikme denetimi yapılamadı: " + RunLog.Describe(e));
+        }
+    }
+
+    /// <summary>Yedeklerin yazıldığı disklerde yer azaldıysa bildirir (her disk için bir kez).</summary>
+    private static void WarnDisk()
+    {
+        try
+        {
+            foreach (var issue in DiskSpace.Raise(Db.Jobs()).New)
+            {
+                using (var log = new RunLog("Zamanlama", null)) log.Write("Disk alanı: " + issue.Message);
+                Notifier.ReportDiskAsync(issue, null).GetAwaiter().GetResult();
+            }
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            using var log = new RunLog("Zamanlama", null);
+            log.Write("HATA: Disk alanı denetlenemedi: " + RunLog.Describe(e));
         }
     }
 

@@ -109,8 +109,20 @@ public partial class JobEditorWindow
 
     private string Engine => Engines[Math.Max(0, DbEngine.SelectedIndex)];
 
-    private void AddDb(string name, string label, bool check) =>
-        DbList.Children.Add(new CheckBox { Content = new TextBlock { Text = label }, Tag = name, IsChecked = check, Margin = new Thickness(0, 1, 0, 1) });
+    /// <summary>Sıkı satır: adın yanında Always On bilgisi soluk ve küçük yazılır; liste bir bakışta taranır.</summary>
+    private void AddDb(string name, string label, bool check)
+    {
+        var text = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        text.Inlines.Add(new System.Windows.Documents.Run(name));
+        var detail = label.StartsWith(name, StringComparison.Ordinal) ? label[name.Length..].Trim() : "";
+        if (detail.Length > 0)
+        {
+            var info = new System.Windows.Documents.Run("   " + detail.Trim('[', ']')) { FontSize = 11.5 };
+            info.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "TextFillColorSecondaryBrush");
+            text.Inlines.Add(info);
+        }
+        DbList.Children.Add(new CheckBox { Content = text, Tag = name, IsChecked = check, MinHeight = 0, Padding = new Thickness(6, 0, 0, 0), Margin = new Thickness(0, 0, 0, 0) });
+    }
 
     private void AnyChanged(object sender, RoutedEventArgs e) => Sync();
 

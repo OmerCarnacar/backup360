@@ -66,6 +66,8 @@ public static class Problems
     public static (string Text, string Go) Advice(string message)
     {
         bool Has(params string[] parts) => parts.Any(p => message.Contains(p, StringComparison.OrdinalIgnoreCase));
+        if (Has("diskinde yer yetersiz", "diski dolmak üzere"))
+            return ("Diskte yer açın: gereksiz dosyaları ya da eski yedekleri silin, işlerin saklanacak yedek sayısını azaltın veya Ayarlar'dan geçici klasörü daha boş bir diske alın. Alan açılınca kayıt kendiliğinden kapanır.", GoSettings);
         if (Has("Ayar yedeği alınamadı"))
             return ("Programın ayar yedeği alınamadı. Ayarlar sayfasındaki Ayar yedeği bölümünde klasörü ya da hedefi ve kurtarma parolasını kontrol edip \"Şimdi al\" ile deneyin.", GoSettings);
         if (Has("Hedef bağlı değil", "hedef tanımlı değil"))
@@ -138,6 +140,11 @@ public static class Problems
             ("$t", Now()), ("$k", kind), ("$r", refId), ("$n", name), ("$i", item), ("$l", level), ("$m", message));
         return true;
     }
+
+    /// <summary>Öğenin açık kayıtlarını kapatır; keepLevel verilirse o seviyedeki kayıt açık kalır.</summary>
+    public static int ResolveItem(string kind, string item, string? keepLevel = null) =>
+        Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL AND kind=$k AND item=$i AND ($l IS NULL OR level<>$l)",
+            ("$t", Now()), ("$k", kind), ("$i", item), ("$l", (object?)keepLevel ?? DBNull.Value));
 
     private static Problem Map(SqliteDataReader r) =>
         new(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4), r.GetString(5), r.GetString(6), r.GetString(7), r.IsDBNull(8) ? null : r.GetString(8));

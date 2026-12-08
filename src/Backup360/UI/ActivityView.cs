@@ -37,6 +37,9 @@ public sealed class ActivityView : UserControl
     private readonly ProgressBar _bar = new() { Height = 5, Maximum = 100, Margin = new Thickness(0, 6, 0, 6) };
     private readonly WrapPanel _stages = new() { Margin = new Thickness(0, 6, 0, 0) };
     private readonly TextBlock[] _values = new TextBlock[6];
+    private readonly TextBlock[] _usage = new TextBlock[5];
+    private readonly Border _hotBadge = new() { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 1, 8, 2), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+    private readonly TextBlock _hotText = new() { FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White };
     private readonly TextBlock _flow = new() { FontFamily = Mono, FontSize = 11.5, LineHeight = 15, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Foreground = ConsoleText, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TranslateTransform _slide = new();
     private readonly LiveCardVm _timing = new();
@@ -53,12 +56,15 @@ public sealed class ActivityView : UserControl
         stop.Click += (_, _) => Launcher.Cancel(state.Kind, state.RefId);
 
         var head = new Grid();
-        foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) head.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+        foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto, GridLength.Auto }) head.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
         var dot = PulseDot();
         head.Children.Add(dot);
         Place(head, _title, 1);
-        Place(head, _percent, 2);
-        Place(head, stop, 3);
+        _hotBadge.Background = Fmt.Danger;
+        _hotBadge.Child = _hotText;
+        Place(head, _hotBadge, 2);
+        Place(head, _percent, 3);
+        Place(head, stop, 4);
 
         var metrics = new UniformGrid { Columns = 6, Margin = new Thickness(0, 0, 0, 6) };
         var labels = new[] { "Kalan süre", "Geçen süre", "Hız", "Boyut", "Dosya", "Adım" };
@@ -71,6 +77,18 @@ public sealed class ActivityView : UserControl
             metrics.Children.Add(cell);
         }
 
+        // Kaynak kullanımı: sistem geneli ve Backup360'ın payı; aşırı değer kırmızı, yüksek değer turuncu.
+        var usage = new UniformGrid { Columns = 5, Margin = new Thickness(0, 0, 0, 6) };
+        var usageLabels = new[] { "CPU (sistem)", "Backup360 CPU", "GPU", "Bellek", "Disk" };
+        for (var i = 0; i < usageLabels.Length; i++)
+        {
+            _usage[i] = new TextBlock { Text = "—", FontSize = 12.5, FontWeight = FontWeights.SemiBold };
+            var cell = new StackPanel { Margin = new Thickness(0, 0, 6, 0) };
+            cell.Children.Add(new TextBlock { Text = usageLabels[i], FontSize = 10.5, Opacity = 0.65 });
+            cell.Children.Add(_usage[i]);
+            usage.Children.Add(cell);
+        }
+
         _flow.RenderTransform = _slide;
         var console = new Border
         {
@@ -79,7 +97,7 @@ public sealed class ActivityView : UserControl
         };
 
         var body = new StackPanel();
-        foreach (var child in new UIElement[] { head, _stages, _bar, _item, metrics, console }) body.Children.Add(child);
+        foreach (var child in new UIElement[] { head, _stages, _bar, _item, metrics, usage, console }) body.Children.Add(child);
         _item.Margin = new Thickness(0, 0, 0, 6);
         Content = new WUI.Card { Content = body, Padding = new Thickness(14, 10, 14, 12) };
         Update(state);
@@ -130,6 +148,15 @@ public sealed class ActivityView : UserControl
         _values[4].Text = s.FilesTotal > 0 ? $"{s.Files} / {s.FilesTotal}" : "—";
         _values[5].Text = s.Steps > 0 ? $"{s.Step} / {s.Steps}" : "—";
 
+        ShowUsage(_usage[0], s.Cpu, "%");
+        ShowUsage(_usage[1], s.OwnCpu, "%");
+        ShowUsage(_usage[2], s.Gpu, "%");
+        ShowUsage(_usage[3], s.Memory, "%");
+        _usage[4].Text = s.Disk >= 0 ? $"{s.Disk:0.0} MB/sn" : "—";
+        _hotBadge.Visibility = s.Hot.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _hotText.Text = "Aşırı " + string.Join(", ", s.Hot);
+        _hotBadge.ToolTip = "Son 15 saniyedir %90'ın üzerinde. Sunucu yavaşlıyorsa işte düşük etki modunu açın.";
+
         var (active, log) = FlowOf(s);
         var text = string.Join("\n", active.Concat(log));
         if (text != _flowText)
@@ -151,6 +178,14 @@ public sealed class ActivityView : UserControl
         if (signature == _builtFor) return;
         _builtFor = signature;
         BuildStages(s);
+    }
+
+    private static void ShowUsage(TextBlock box, double value, string unit)
+    {
+        box.Text = value >= 0 ? $"{unit}{value:0}" : "—";
+        if (value >= ResourceMonitor.ExcessPercent) box.Foreground = Fmt.Danger;
+        else if (value >= 75) box.Foreground = Fmt.Warning;
+        else box.ClearValue(TextBlock.ForegroundProperty);
     }
 
     /// <summary>Aşama şeridi: bitenler yeşil onaylı, süren aşama vurgulu ve nabız gibi atar.</summary>

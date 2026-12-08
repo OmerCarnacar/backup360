@@ -150,8 +150,8 @@
                         </Grid>
                         <ui:InfoBar x:Name="DbSecurity" Title="Güvenlik uyarısı" IsOpen="False" IsClosable="True" Severity="Warning" Margin="0,12,0,0" />
                         <CheckBox x:Name="DbAll" Content="Tüm kullanıcı veritabanları (yeni eklenenler otomatik dahil)" Margin="0,14,0,6" Checked="AnyChanged" Unchecked="AnyChanged" />
-                        <Border BorderThickness="1" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" CornerRadius="6" Height="108">
-                            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="DbList" Margin="8,4" /></ScrollViewer>
+                        <Border BorderThickness="1" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" CornerRadius="6" Height="250">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="DbList" Margin="8,2" /></ScrollViewer>
                         </Border>
                         <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                             <ui:Button x:Name="ScanButton" Content="Sunucuları tara" Icon="{ui:SymbolIcon Search24}" Margin="0,0,8,0" Click="Scan_Click" />
@@ -165,8 +165,10 @@
                                 <CheckBox x:Name="DbCopyOnly" Content="Tam yedek COPY__ONLY olsun (mevcut yedek planınızı bozmaz)" VerticalAlignment="Bottom" Margin="0,0,0,4" />
                             </StackPanel>
                             <CheckBox x:Name="DbRestoreTest" Margin="0,10,0,0">
-                                <TextBlock Text="Geri yükleyerek sına ve DBCC CHECKDB çalıştır (en güvenli yöntem; süre ve geçici olarak veritabanı kadar disk alanı gerekir)" TextWrapping="Wrap" />
+                                <TextBlock Text="Ayrıca geri yükleyerek sına ve DBCC CHECKDB çalıştır (ağır: süre ve geçici olarak veritabanı kadar disk alanı gerekir)" TextWrapping="Wrap" />
                             </CheckBox>
+                            <TextBlock Style="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="28,2,0,0"
+                                       Text="Bu kapalıyken de her yedek sınanır ve canlı veritabanına dokunulmaz: SQL Server yedeği sağlama toplamıyla (CHECKSUM) yazar, RESTORE VERIFYONLY ile baştan sona okur; arşiv de oluşturulduktan sonra açılıp denetlenir. Bozuk yedek hedefe gönderilmez." />
                             <TextBlock Text="Yedek klasörü (SQL Server'ın yazabildiği; uzak sunucuda UNC yolu. Boşsa sunucu varsayılanı)" Style="{StaticResource FieldLabel}" />
                             <ui:TextBox x:Name="DbDir" />
                             <TextBlock Text="Always On yedek replikası" Style="{StaticResource FieldLabel}" />

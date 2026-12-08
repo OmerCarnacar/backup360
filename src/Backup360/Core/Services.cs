@@ -80,6 +80,31 @@ public static class Notifier
         }
     }
 
+    /// <summary>Disk alanı sorununu e-posta ile bildirir. Aynı sorun için bir kez gönderilir.</summary>
+    public static async Task ReportDiskAsync(DiskIssue issue, Action<string>? log)
+    {
+        try
+        {
+            var settings = Load();
+            if (!settings.Enabled) return;
+            var serious = issue.Level == Problems.Error;
+            var body = new StringBuilder()
+                .AppendLine($"Disk      : {issue.Root}")
+                .AppendLine($"Durum     : {(serious ? "YER YETERSİZ" : "DOLMAK ÜZERE")}")
+                .AppendLine($"Bilgisayar: {Environment.MachineName}")
+                .AppendLine($"Zaman     : {DateTime.Now:yyyy-MM-dd HH:mm:ss}")
+                .AppendLine().AppendLine(issue.Message)
+                .AppendLine().AppendLine("Alan açılınca uyarı kendiliğinden kapanır.").ToString();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            await SendAsync(settings, $"[Backup360] {(serious ? "DİSK ALANI YETERSİZ" : "Disk dolmak üzere")}: {issue.Root}", body, cts.Token);
+            log?.Invoke("E-posta bildirimi gönderildi.");
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            log?.Invoke("E-posta gönderilemedi: " + e.Message);
+        }
+    }
+
     /// <summary>Sonucu e-posta ile bildirir. Bildirim hatası yedeğin sonucunu asla değiştirmez.</summary>
     public static async Task ReportAsync(string kind, string name, string status, string detail, DateTime started, long bytes, Action<string>? log)
     {
