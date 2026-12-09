@@ -1,3 +1,12 @@
+## 2026.12.09.0836
+
+### Eklendi
+- **Durdur her durumda durdurur:** Durdurma isteği oturum kapalıyken çalışan işe de ulaşır. İş 90 saniye içinde durmazsa (ör. yanıt vermeyen bir ağ diskine yazarken takıldıysa) 7-Zip/WinRAR süreçleri ve iş zorla sonlandırılır; çalışma "İptal" olarak kapatılır ve nedeni günlüğe yazılır
+- **Adım adım iş ayrıntısı:** Karta tıklayınca açılan pencerede seçilen çalışmanın her veritabanı ve klasörü ayrı satırda görünür: başlangıç ve bitiş saati, süre, durum (Tamam, Hata, Atlandı, Sürüyor, Yarım kaldı) ve her adımın saati ile ne kadar sürdüğü. Ayrıca çalışma günlüğünün tamamı, hedefe gönderilen yedekler ve işin bütün ayarları. Eski çalışmalar seçilebilir; çalışan iş 3 saniyede bir yenilenir
+
+### Değişti
+- Kalan süre işin tamamı için gösterilir: işin son çalışmalarının olağan süresinden, geçmiş yoksa tamamlanan adımların hızından hesaplanır. Kartta "Bu iş genelde ... sürer" yazar; olağan süre aşılınca kalan süre yerine "Gecikiyor" görünür
+
 ## 2026.12.09.0820
 
 ### Eklendi
