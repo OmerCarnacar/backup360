@@ -1,3 +1,10 @@
+## 2026.12.09.0820
+
+### Eklendi
+- **Dolu işlem günlüğü denetimi:** SQL Server işi başlarken her veritabanının işlem günlüğü doluluğu okunur. Günlük %99 ve üstünde doluysa o veritabanının tam/fark yedeği hiç başlatılmaz, hata hemen bildirilir; SQL Server bu durumda yedeği saatlerce bekletip sonunda hata veriyordu ve diğer veritabanları da bekliyordu. %90 üstünde ve boşaltılamıyorsa (ör. log yedeği alınmıyorsa) iş uyarılı biter. Log yedeği işleri hiç engellenmez
+
+### Değişti
+- Sorunlar sayfasında uzun SQL Server iletileri kısa Türkçe özetle görünür; iletinin tamamı üzerine gelince ve açıklama kutusunda okunur. Dolu işlem günlüğü için ne yapılacağı Türkçe anlatılır
 ## 2026.12.08.1135
 
 ### Eklendi
