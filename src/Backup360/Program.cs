@@ -54,8 +54,16 @@ public static class Launcher
         Process.Start(psi);
     }
 
+    /// <summary>
+    /// Durdurma isteği dosyası. Olay nesnesi yalnızca aynı Windows oturumunda görünür; oturum kapalıyken çalışan
+    /// görev ise başka oturumdadır. Dosya her oturumdan görülür.
+    /// </summary>
+    public static string StopFile(string kind, long id) => Path.Combine(LiveFiles.Dir, $"{kind}-{id}.stop");
+
     public static void Cancel(string kind, long id)
     {
+        try { File.WriteAllText(StopFile(kind, id), DateTime.Now.ToString("O")); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         if (EventWaitHandle.TryOpenExisting(EventName(kind, id), out var ev))
             using (ev) ev.Set();
     }
@@ -241,6 +249,10 @@ internal static class Program
         using var cts = new CancellationTokenSource();
         using var ev = new EventWaitHandle(false, EventResetMode.AutoReset, Launcher.EventName(kind, id));
         ThreadPool.RegisterWaitForSingleObject(ev, (_, _) => cts.Cancel(), null, -1, true);
+        var stopFile = Launcher.StopFile(kind, id);
+        TryDelete(stopFile);   // önceki çalışmadan kalmış istek bu çalışmayı durdurmasın
+        using var poll = new Timer(_ => { if (File.Exists(stopFile)) cts.Cancel(); }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+        using var forced = cts.Token.Register(() => ForceStopLater(kind, id));
         try
         {
             if (kind == "job")
@@ -257,5 +269,31 @@ internal static class Program
             new RunLog("Beklenmeyen hata", null).Write(e.ToString());
             return 2;
         }
+        finally { TryDelete(stopFile); }
+    }
+
+    /// <summary>Durdurulan iş bu süre içinde bitmezse süreç zorla sonlandırılır.</summary>
+    public static readonly TimeSpan ForceStopAfter = TimeSpan.FromSeconds(90);
+
+    /// <summary>
+    /// Ağ diskine yazma gibi bazı işlemler iptali dinlemez; disk yanıt vermezse iş "Durdur"a rağmen sürer. Süre
+    /// dolunca çalışma kaydı durduruldu olarak kapatılır, araç süreçleri (7-Zip, WinRAR) ve bu süreç sonlandırılır.
+    /// </summary>
+    private static void ForceStopLater(string kind, long id) => new Thread(() =>
+    {
+        Thread.Sleep(ForceStopAfter);
+        try
+        {
+            var note = $"Durdurma isteği {ForceStopAfter.TotalSeconds:0} saniyede tamamlanamadı; iş bir dosya ya da ağ işleminde takılı kaldığı için zorla sonlandırıldı.";
+            Db.ForceCancelRuns(kind, id, note);
+            new RunLog("Durdurma", null).Write($"{kind}-{id}: {note}");
+            ResourceMonitor.KillChildren();
+        }
+        finally { Environment.Exit(3); }
+    }) { IsBackground = true, Name = "Backup360 zorla durdurma" }.Start();
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 }

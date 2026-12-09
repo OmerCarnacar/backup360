@@ -1,0 +1,318 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Media;
+using Backup360.Core;
+using WUI = Wpf.Ui.Controls;
+
+namespace Backup360.UI;
+
+/// <summary>
+/// İşin ayrıntısı: seçilen çalışmanın öğe öğe, adım adım akışı (her adımın saati ve ne kadar sürdüğü), çalışma
+/// günlüğünün tamamı, hedefteki yedekler ve işin ayarları. Çalışan iş birkaç saniyede bir yenilenir.
+/// </summary>
+public sealed class JobDetailWindow : WUI.FluentWindow
+{
+    private sealed record BackupRow(string Date, string Target, string File, string Size, string Check);
+    private sealed record RunChoice(RunRecord Run, string Text) { public override string ToString() => Text; }
+
+    private static readonly CultureInfo Turkish = new("tr-TR");
+    private readonly Job _job;
+    private readonly ComboBox _runs = new() { Width = 300, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _status = Value(), _started = Value(), _duration = Value(), _size = Value();
+    private readonly StackPanel _steps = new();
+    private readonly TextBlock _stepsEmpty = new() { Text = "Bu çalışmanın günlüğü bulunamadı.", Opacity = 0.7, Margin = new Thickness(0, 20, 0, 0), Visibility = Visibility.Collapsed };
+    private readonly TextBox _log = new()
+    {
+        IsReadOnly = true, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, TextWrapping = TextWrapping.NoWrap,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, AcceptsReturn = true,
+    };
+    private readonly DataGrid _backups = new() { AutoGenerateColumns = false, IsReadOnly = true, HeadersVisibility = DataGridHeadersVisibility.Column, GridLinesVisibility = DataGridGridLinesVisibility.All, BorderThickness = new Thickness(1), CanUserAddRows = false };
+    private readonly HashSet<string> _open = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Windows.Threading.DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(3) };
+    private string _shownLog = "";
+
+    public JobDetailWindow(Job job)
+    {
+        _job = job;
+        Title = job.Name;
+        Width = 1040;
+        Height = 760;
+        MinWidth = 760;
+        MinHeight = 520;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        ExtendsContentIntoTitleBar = true;
+        WindowBackdropType = WUI.WindowBackdropType.Mica;
+        Ui.FitToScreen(this);
+
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition());
+        root.Children.Add(new WUI.TitleBar { Title = "İş ayrıntısı", ShowMinimize = false });
+
+        var head = new Grid { Margin = new Thickness(24, 4, 24, 10) };
+        head.ColumnDefinitions.Add(new ColumnDefinition());
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var titles = new StackPanel();
+        titles.Children.Add(new TextBlock { Text = job.Name, FontSize = 22, FontWeight = FontWeights.SemiBold });
+        var sub = new TextBlock { Text = Kind(job) + "  ·  " + job.Schedule.Describe(), FontSize = 13, Margin = new Thickness(0, 2, 0, 0) };
+        sub.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+        titles.Children.Add(sub);
+        head.Children.Add(titles);
+        var pick = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        pick.Children.Add(new TextBlock { Text = "Çalışma", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), Opacity = 0.75 });
+        pick.Children.Add(_runs);
+        Grid.SetColumn(pick, 1);
+        head.Children.Add(pick);
+        Grid.SetRow(head, 1);
+        root.Children.Add(head);
+
+        var facts = new UniformGrid4(Fact("Durum", _status), Fact("Başlangıç", _started), Fact("Süre", _duration), Fact("Gönderilen", _size)) { Margin = new Thickness(24, 0, 18, 12) };
+        Grid.SetRow(facts, 2);
+        root.Children.Add(facts);
+
+        var tabs = new TabControl { Margin = new Thickness(24, 0, 24, 18) };
+        tabs.Items.Add(new TabItem { Header = "Adım adım", Content = new ScrollViewer { Content = new StackPanel { Children = { _stepsEmpty, _steps } }, Padding = new Thickness(0, 8, 8, 0) } });
+        tabs.Items.Add(new TabItem { Header = "Günlük", Content = _log });
+        tabs.Items.Add(new TabItem { Header = "Yedekler", Content = BuildBackups() });
+        tabs.Items.Add(new TabItem { Header = "Ayarlar", Content = new ScrollViewer { Content = BuildSettings(job), Padding = new Thickness(0, 8, 8, 0) } });
+        Grid.SetRow(tabs, 3);
+        root.Children.Add(tabs);
+        Content = root;
+
+        _runs.SelectionChanged += (_, _) => { _open.Clear(); _shownLog = ""; ShowRun(); };
+        _timer.Tick += (_, _) => Refresh();
+        Loaded += (_, _) => { LoadRuns(); _timer.Start(); };
+        Closed += (_, _) => _timer.Stop();
+    }
+
+    private static TextBlock Value() => new() { FontSize = 15, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+
+    private static FrameworkElement Fact(string label, TextBlock value)
+    {
+        var card = new WUI.Card { Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(0, 0, 6, 0) };
+        var stack = new StackPanel();
+        var caption = new TextBlock { Text = label, FontSize = 12 };
+        caption.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+        stack.Children.Add(caption);
+        stack.Children.Add(value);
+        card.Content = stack;
+        return card;
+    }
+
+    /// <summary>Dört eşit sütun.</summary>
+    private sealed class UniformGrid4 : System.Windows.Controls.Primitives.UniformGrid
+    {
+        public UniformGrid4(params UIElement[] children)
+        {
+            Columns = children.Length;
+            foreach (var c in children) Children.Add(c);
+        }
+    }
+
+    private static string Kind(Job j) => j.Mode switch
+    {
+        "database" => j.DbEngine switch { "mssql" => "SQL Server", "mysql" => "MySQL", "postgres" => "PostgreSQL", "firebird" => "Firebird", _ => "SQLite" } + " yedeği",
+        "sync" => j.SyncKind == "sql" ? "SQL eşitleme" : "Klasör eşitleme",
+        "mirror" => "Klasör yedeği (sıkıştırmasız)",
+        "dated" => "Tarih bazlı yedek",
+        _ => "Sıkıştırılmış yedek",
+    };
+
+    private void LoadRuns()
+    {
+        var runs = Db.RunsOf("job", _job.Id);
+        var keep = (_runs.SelectedItem as RunChoice)?.Run.Id;
+        _runs.ItemsSource = runs.Select(r =>
+        {
+            var (status, _) = Fmt.Status(r.Status);
+            return new RunChoice(r, $"{Stamp(r.Started)}  ·  {status}");
+        }).ToList();
+        var items = (List<RunChoice>)_runs.ItemsSource;
+        _runs.SelectedItem = items.FirstOrDefault(c => c.Run.Id == keep) ?? items.FirstOrDefault();
+        if (items.Count == 0) { _stepsEmpty.Text = "Bu iş henüz hiç çalışmadı."; _stepsEmpty.Visibility = Visibility.Visible; }
+    }
+
+    private static string Stamp(string time) =>
+        DateTime.TryParse(time, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d.ToString("dd.MM.yyyy ddd HH:mm", Turkish) : time;
+
+    private void Refresh()
+    {
+        // Seçili çalışma sürüyorsa ya da yeni bir çalışma başladıysa görünüm güncellenir.
+        var latest = Db.LastRun("job", _job.Id);
+        var selected = (_runs.SelectedItem as RunChoice)?.Run;
+        if (latest != null && (selected == null || latest.Id != ((List<RunChoice>?)_runs.ItemsSource)?.FirstOrDefault()?.Run.Id || selected.Status == "running"))
+        {
+            var wasNewest = selected == null || selected.Id == ((List<RunChoice>?)_runs.ItemsSource)?.FirstOrDefault()?.Run.Id;
+            LoadRuns();
+            if (wasNewest && _runs.Items.Count > 0) _runs.SelectedIndex = 0;
+            ShowRun();
+        }
+    }
+
+    private void ShowRun()
+    {
+        if (_runs.SelectedItem is not RunChoice { Run: var run }) return;
+        var running = run.Status == "running";
+        var (status, brush) = Fmt.Status(run.Status);
+        _status.Text = status;
+        _status.Foreground = brush;
+        _started.Text = Stamp(run.Started);
+        var end = run.Ended != null && DateTime.TryParse(run.Ended, CultureInfo.InvariantCulture, DateTimeStyles.None, out var e) ? e : DateTime.Now;
+        _duration.Text = DateTime.TryParse(run.Started, CultureInfo.InvariantCulture, DateTimeStyles.None, out var s) ? Fmt.Duration((long)(end - s).TotalSeconds) + (running ? " (sürüyor)" : "") : "—";
+        _size.Text = run.Bytes > 0 ? Fmt.Size(run.Bytes) : "—";
+
+        var items = RunSteps.ReadRun(run.Id, running);
+        _stepsEmpty.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (items.Count == 0) _stepsEmpty.Text = "Bu çalışmanın günlüğü bulunamadı.";
+        _steps.Children.Clear();
+        foreach (var item in items.OrderBy(i => i.Name == RunSteps.General ? 0 : 1).ThenBy(i => i.Start))
+            _steps.Children.Add(ItemView(item, running));
+
+        var text = RunSteps.ReadText(run.Id);
+        if (text != _shownLog)
+        {
+            var atEnd = _log.VerticalOffset + _log.ViewportHeight >= _log.ExtentHeight - 4 || _shownLog.Length == 0;
+            _log.Text = text.Length > 0 ? text : "Bu çalışmanın günlüğü bulunamadı.";
+            _shownLog = text;
+            if (atEnd) _log.ScrollToEnd();
+        }
+    }
+
+    private FrameworkElement ItemView(RunItem item, bool running)
+    {
+        var color = item.Status switch
+        {
+            RunItem.Done => Fmt.Success,
+            RunItem.Failed => Fmt.Danger,
+            RunItem.Running => Fmt.Indigo,
+            RunItem.Stopped => Fmt.Warning,
+            _ => Fmt.Neutral,
+        };
+        var header = new Grid();
+        foreach (var w in new[] { new GridLength(1, GridUnitType.Star), GridLength.Auto, new GridLength(110), new GridLength(96) })
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
+        var name = new StackPanel { Orientation = Orientation.Horizontal };
+        name.Children.Add(new System.Windows.Shapes.Ellipse { Width = 9, Height = 9, Fill = color, Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center });
+        name.Children.Add(new TextBlock { Text = item.Name, FontWeight = FontWeights.SemiBold, FontSize = 14 });
+        name.Children.Add(Muted($"   {item.Steps.Count} adım"));
+        header.Children.Add(name);
+        var range = Muted($"{item.Start:HH:mm:ss} → {(item.Status == RunItem.Running ? "sürüyor" : item.End.ToString("HH:mm:ss"))}");
+        Grid.SetColumn(range, 1);
+        header.Children.Add(range);
+        var took = item.Status == RunItem.Running ? DateTime.Now - item.Start : item.Duration;
+        var duration = new TextBlock { Text = Fmt.Duration((long)took.TotalSeconds), FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 12, 0) };
+        Grid.SetColumn(duration, 2);
+        header.Children.Add(duration);
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 1, 8, 2), HorizontalAlignment = HorizontalAlignment.Left,
+            Background = new SolidColorBrush(Color.FromArgb(46, ((SolidColorBrush)color).Color.R, ((SolidColorBrush)color).Color.G, ((SolidColorBrush)color).Color.B)),
+            Child = new TextBlock { Text = item.Status, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = color },
+        };
+        Grid.SetColumn(pill, 3);
+        header.Children.Add(pill);
+
+        var list = new Grid { Margin = new Thickness(18, 4, 0, 6) };
+        list.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(74) });
+        list.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
+        list.ColumnDefinitions.Add(new ColumnDefinition());
+        for (var i = 0; i < item.Steps.Count; i++)
+        {
+            var step = item.Steps[i];
+            var next = i + 1 < item.Steps.Count ? item.Steps[i + 1].Time : item.Status == RunItem.Running ? DateTime.Now : (DateTime?)null;
+            list.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var time = Muted(step.Time.ToString("HH:mm:ss"));
+            var spent = Muted(next is { } n && n > step.Time ? Fmt.Duration((long)(n - step.Time).TotalSeconds) : "");
+            var text = new TextBlock { Text = step.Text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) };
+            if (step.Error) text.Foreground = Fmt.Danger;
+            foreach (var (cell, col) in new (UIElement, int)[] { (time, 0), (spent, 1), (text, 2) })
+            {
+                Grid.SetRow(cell, i);
+                Grid.SetColumn(cell, col);
+                list.Children.Add(cell);
+            }
+        }
+
+        var expander = new Expander
+        {
+            Header = header, Content = list, Margin = new Thickness(0, 0, 0, 6), HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsExpanded = _open.Contains(item.Name) || item.Status is RunItem.Failed || (item.Status == RunItem.Running && running),
+        };
+        expander.Expanded += (_, _) => _open.Add(item.Name);
+        expander.Collapsed += (_, _) => _open.Remove(item.Name);
+        if (expander.IsExpanded) _open.Add(item.Name);
+        return expander;
+    }
+
+    private static TextBlock Muted(string text)
+    {
+        var t = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Top };
+        t.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+        return t;
+    }
+
+    private FrameworkElement BuildBackups()
+    {
+        foreach (var property in new[] { DataGrid.HorizontalGridLinesBrushProperty, DataGrid.VerticalGridLinesBrushProperty, BorderBrushProperty })
+            _backups.SetResourceReference(property, "ControlStrongStrokeColorDefaultBrush");
+        _backups.Columns.Add(new DataGridTextColumn { Header = "Tarih", Binding = new Binding(nameof(BackupRow.Date)), Width = 140 });
+        _backups.Columns.Add(new DataGridTextColumn { Header = "Hedef", Binding = new Binding(nameof(BackupRow.Target)), Width = 170 });
+        _backups.Columns.Add(new DataGridTextColumn { Header = "Dosya", Binding = new Binding(nameof(BackupRow.File)), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
+        _backups.Columns.Add(new DataGridTextColumn { Header = "Boyut", Binding = new Binding(nameof(BackupRow.Size)), Width = 100 });
+        _backups.Columns.Add(new DataGridTextColumn { Header = "Denetim", Binding = new Binding(nameof(BackupRow.Check)), Width = 110 });
+        var rows = Db.BackupsOf(_job.Id).Select(b => new BackupRow(
+            DateTime.TryParse(b.Created, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d.ToString("dd.MM.yyyy HH:mm", Turkish) : b.Created,
+            Cloud.TargetLabel(b.Target), b.Path, Fmt.Size(b.Size),
+            b.Status switch { "ok" => "Sağlam", "missing" => "Hedefte yok", "changed" => "Değişmiş/bozuk", _ => "Denetlenmedi" })).ToList();
+        _backups.ItemsSource = rows;
+        if (rows.Count > 0) return _backups;
+        return new TextBlock { Text = "Bu işin hedefe gönderilmiş yedeği kayıtlı değil.", Opacity = 0.7, Margin = new Thickness(0, 20, 0, 0) };
+    }
+
+    private static FrameworkElement BuildSettings(Job j)
+    {
+        var rows = new List<(string, string)> { ("Ad", j.Name), ("Grup", j.Group), ("Tür", Kind(j)) };
+        if (j.Mode == "database")
+        {
+            rows.Add(("Sunucu", j.DbServer + (j.DbPort > 0 ? $", {j.DbPort}" : "")));
+            rows.Add(("Veritabanları", j.DbAll ? "Tüm kullanıcı veritabanları" : string.Join(", ", j.DbNames)));
+            rows.Add(("Yedek türü", j.DbType switch { "diff" => "Fark (Differential)", "log" => "Günlük (Log)", _ => "Tam (Full)" } + (j.DbCopyOnly ? ", COPY_ONLY" : "")));
+            rows.Add(("Geri yükleme sınavı", j.DbRestoreTest ? "Açık (geri yükleyip DBCC CHECKDB)" : "Kapalı (CHECKSUM ve RESTORE VERIFYONLY yapılır)"));
+            if (j.DbBackupDir.Length > 0) rows.Add(("SQL yedek klasörü", j.DbBackupDir));
+        }
+        else rows.Add(("Kaynaklar", string.Join(Environment.NewLine, j.Sources)));
+        if (j.Mode != "mirror" && j.Mode != "sync") rows.Add(("Biçim", string.Join(", ", j.Formats) + $" · seviye {j.Level}" + (j.PasswordEnc != null ? " · parolalı" : "")));
+        rows.Add(("Hedefler", string.Join(Environment.NewLine, j.Targets.Select(Cloud.TargetLabel))));
+        if (j.Mode != "sync") rows.Add(("Hedef klasör", j.RemoteFolder));
+        rows.Add(("Zamanlama", j.Schedule.Describe()));
+        var keep = new List<string>();
+        if (j.Keep > 0) keep.Add($"son {j.Keep} yedek");
+        if (j.KeepDays > 0) keep.Add($"{j.KeepDays} günden eskiler silinir");
+        if (j.OnePerDay) keep.Add("günde bir");
+        rows.Add(("Saklama", keep.Count > 0 ? string.Join(", ", keep) : "sınırsız"));
+        rows.Add(("Düşük etki modu", j.LowImpact ? "Açık" : "Kapalı"));
+        rows.Add(("Gecikme alarmı", j.AlertHours < 0 ? "Kapalı" : j.AlertHours > 0 ? $"{j.AlertHours} saat" : "Zamanlamaya göre"));
+        if (j.Excludes.Count > 0) rows.Add(("Hariç tutulanlar", string.Join(Environment.NewLine, j.Excludes)));
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        for (var i = 0; i < rows.Count; i++)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var label = Muted(rows[i].Item1);
+            label.Margin = new Thickness(0, 0, 0, 10);
+            var value = new TextBox { Text = rows[i].Item2.Length > 0 ? rows[i].Item2 : "—", IsReadOnly = true, BorderThickness = new Thickness(0), Background = Brushes.Transparent, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10), Padding = new Thickness(0) };
+            Grid.SetRow(label, i);
+            Grid.SetRow(value, i);
+            Grid.SetColumn(value, 1);
+            grid.Children.Add(label);
+            grid.Children.Add(value);
+        }
+        return grid;
+    }
+}

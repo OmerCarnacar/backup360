@@ -189,6 +189,55 @@ public sealed class LiveCardVm(ICommand? stop = null) : Observable
         return gained >= 2 && spent >= 3 && s.Percent < 100 ? spent * (100 - s.Percent) / gained : -1;
     }
 
+    /// <summary>
+    /// İşin tamamı için kalan süre. Önce işin olağan süresinden (son çalışmaların ortancası), geçmiş yoksa
+    /// tamamlanan adımların hızından, o da yoksa süren öğenin kalanından hesaplanır. Olağan süre aşıldıysa
+    /// Late true döner: iş her zamankinden uzun sürüyor demektir.
+    /// </summary>
+    public static (double Seconds, bool Late) EstimateTotal(double elapsed, double typical, int step, int steps, double itemEta)
+    {
+        if (elapsed < 0) return (itemEta, false);
+        if (typical > 0)
+        {
+            var left = typical - elapsed;
+            if (left > 0) return (Math.Max(left, itemEta), false);
+            return (itemEta, true);
+        }
+        if (step >= 2 && steps > step) return (Math.Max(elapsed * (steps - step) / step, itemEta), false);
+        return (itemEta, false);
+    }
+
+    private static readonly Dictionary<string, (DateTime At, double Seconds)> Typical = new();
+
+    private static double TypicalFor(LiveState s, DateTime now)
+    {
+        if (s.RefId <= 0 || s.Kind.Length == 0) return -1;
+        lock (Typical)
+        {
+            if (Typical.TryGetValue(s.Key, out var c) && now - c.At < TimeSpan.FromMinutes(2)) return c.Seconds;
+            double seconds;
+            try { seconds = Db.TypicalRunSeconds(s.Kind, s.RefId); }
+            catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException) { seconds = -1; }
+            Typical[s.Key] = (now, seconds);
+            return seconds;
+        }
+    }
+
+    /// <summary>Kartlarda gösterilen toplam kalan süre ve işin olağan süresini anlatan satır.</summary>
+    public (string Eta, string Usual) TotalEta(LiveState s, DateTime now)
+    {
+        var typical = TypicalFor(s, now);
+        var (left, late) = EstimateTotal(ElapsedSeconds(s.Started, now), typical, s.Step, s.Steps, EstimateEta(s, now));
+        var usual = typical <= 0 ? "" : late
+            ? $"Her zamankinden uzun sürüyor: bu iş genelde {Fmt.Duration((long)typical)} sürer."
+            : $"Bu iş genelde {Fmt.Duration((long)typical)} sürer.";
+        return (late && left < 0 ? "Gecikiyor" : Fmt.Clock(left), usual);
+    }
+
+    private string _usual = "";
+    /// <summary>"Genelde 1 sa 20 dk sürer" ya da "Her zamankinden uzun sürüyor (genelde ...)".</summary>
+    public string Usual { get => _usual; private set => Set(ref _usual, value); }
+
     public static double ElapsedSeconds(string started, DateTime now)
     {
         if (!TimeSpan.TryParse(started, out var time)) return -1;
@@ -207,6 +256,7 @@ public sealed class LiveCardVm(ICommand? stop = null) : Observable
         Stage = stage;
         Item = Stats = PercentText = Sending = "";
         Speed = Eta = Elapsed = SizeText = Files = StepText = "—";
+        Usual = "";
         Flow = "";
         Indeterminate = true;
         StopVisibility = stop != null ? Visibility.Visible : Visibility.Collapsed;
@@ -227,7 +277,7 @@ public sealed class LiveCardVm(ICommand? stop = null) : Observable
         Item = s.Item;
         var now = DateTime.Now;
         Speed = s.Speed > 0 ? $"{Fmt.Size(s.Speed)}/sn" : "—";
-        Eta = Fmt.Clock(EstimateEta(s, now));
+        (Eta, Usual) = TotalEta(s, now);
         Elapsed = Fmt.Clock(ElapsedSeconds(s.Started, now));
         SizeText = s.Total > 0 ? $"{Fmt.Size(s.Done)} / {Fmt.Size(s.Total)}" : "—";
         Files = s.FilesTotal > 0 ? $"{s.Files} / {s.FilesTotal}" : "—";
@@ -260,6 +310,8 @@ public sealed record CardVm(WUI.SymbolRegular Icon, Brush Accent, string Title, 
     public Visibility DaysVisibility => Days.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     /// <summary>Durum etiketine tıklanınca çalışır; hata veya uyarıda Sorunlar sayfasını açar.</summary>
     public ICommand? StatusCommand { get; init; }
+    /// <summary>Karta tıklanınca ayrıntı penceresini açar.</summary>
+    public ICommand? Open { get; init; }
     public Cursor StatusCursor => StatusCommand != null ? Cursors.Hand : Cursors.Arrow;
     public string? StatusTip => StatusCommand != null ? "Sorunları ve çözümünü göster" : null;
 }

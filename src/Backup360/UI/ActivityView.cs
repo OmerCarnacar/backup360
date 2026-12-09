@@ -141,7 +141,9 @@ public sealed class ActivityView : UserControl
         _bar.IsIndeterminate = s.Percent < 0;
         if (s.Percent >= 0) _bar.BeginAnimation(RangeBase.ValueProperty, new DoubleAnimation(s.Percent, TimeSpan.FromMilliseconds(450)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
 
-        _values[0].Text = Fmt.Clock(_timing.EstimateEta(s, now));
+        var (eta, usual) = _timing.TotalEta(s, now);
+        _values[0].Text = eta;
+        _values[0].ToolTip = usual.Length > 0 ? usual : null;
         _values[1].Text = Fmt.Clock(LiveCardVm.ElapsedSeconds(s.Started, now));
         _values[2].Text = s.Speed > 0 ? $"{Fmt.Size(s.Speed)}/sn" : "—";
         _values[3].Text = s.Total > 0 ? $"{Fmt.Size(s.Done)} / {Fmt.Size(s.Total)}" : "—";

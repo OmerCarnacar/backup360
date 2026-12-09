@@ -30,6 +30,14 @@ public sealed class ResourceMonitor : IDisposable
         try { Children[p.Id] = p; } catch (InvalidOperationException) { }
     }
 
+    /// <summary>Zorla durdurmada çalışan araç süreçlerini (7-Zip, WinRAR, dökümcüler) alt süreçleriyle sonlandırır.</summary>
+    public static void KillChildren()
+    {
+        foreach (var p in Children.Values)
+            try { if (!p.HasExited) p.Kill(entireProcessTree: true); }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+    }
+
     private readonly Timer _timer;
     private readonly Action<ResourceSample> _sampled;
     private readonly object _gate = new();

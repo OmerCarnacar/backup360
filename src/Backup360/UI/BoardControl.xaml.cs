@@ -53,6 +53,18 @@ public partial class BoardControl
         Empty.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    /// <summary>Karta tıklayınca ayrıntı penceresi açılır; düğmeler ve tıklanabilir durum etiketi kendi işini yapar.</summary>
+    private void Card_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: CardVm { Open: { } open } card }) return;
+        for (var d = e.OriginalSource as DependencyObject; d != null && d != sender; d = System.Windows.Media.VisualTreeHelper.GetParent(d) ?? LogicalTreeHelper.GetParent(d))
+        {
+            if (d is System.Windows.Controls.Primitives.ButtonBase or TextBox or System.Windows.Controls.Primitives.ScrollBar) return;
+            if (d is FrameworkElement { Name: "StatusChip" } && card.StatusCommand != null) return;
+        }
+        open.Execute(null);
+    }
+
     /// <summary>Grubun başlığını görünür alanın üstüne getirir.</summary>
     public void ScrollTo(string group) => Dispatcher.BeginInvoke(() =>
     {

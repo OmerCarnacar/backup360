@@ -14,6 +14,30 @@ public class LiveCardTests
     [InlineData(-1, "—")]
     public void Durations_use_one_clock_format(double seconds, string expected) => Assert.Equal(expected, Fmt.Clock(seconds));
 
+    [Theory]
+    [InlineData(3600, 5400, 26, 27, -1, 1800, false)]     // olağan süre 1,5 saat: yarım saat kaldı
+    [InlineData(3600, 5400, 26, 27, 2400, 2400, false)]   // süren öğe daha uzunsa o gösterilir
+    [InlineData(22800, 5400, 26, 27, -1, -1, true)]       // 6 saat 20 dk: her zamankinden uzun
+    [InlineData(1000, -1, 10, 20, -1, 1000, false)]       // geçmiş yok: adımların hızından
+    [InlineData(1000, -1, 1, 20, 300, 300, false)]        // tek adımdan tahmin yapılmaz
+    [InlineData(-1, 5400, 3, 9, 77, 77, false)]
+    public void Remaining_time_covers_the_whole_job(double elapsed, double typical, int step, int steps, double itemEta, double expected, bool late)
+    {
+        var (seconds, isLate) = LiveCardVm.EstimateTotal(elapsed, typical, step, steps, itemEta);
+        Assert.Equal((expected, late), (seconds, isLate));
+    }
+
+    [Fact]
+    public void Usual_duration_is_the_median_of_recent_good_runs()
+    {
+        using var s = new Sandbox();
+        Assert.Equal(-1, Db.TypicalRunSeconds("job", 5));
+        foreach (var (minutes, status) in new[] { (60, "success"), (90, "warning"), (600, "failed"), (70, "success") })
+            Db.Exec("INSERT INTO runs(kind,ref_id,name,started,ended,status) VALUES('job',5,'x','2026-12-01 02:00:00',$e,$s)",
+                ("$e", new DateTime(2026, 12, 1, 2, 0, 0).AddMinutes(minutes).ToString("yyyy-MM-dd HH:mm:ss")), ("$s", status));
+        Assert.Equal(70 * 60, Db.TypicalRunSeconds("job", 5));   // 60, 70, 90 → ortanca 70; başarısız çalışma sayılmaz
+    }
+
     [Fact]
     public void Every_card_shows_the_same_six_fields_with_a_dash_when_unknown()
     {

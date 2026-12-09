@@ -132,6 +132,24 @@ public class ScreenTests
         Db.Save(new Job { Name = "SQL NAS", Mode = "sync", SyncKind = "sql", SyncFromJob = 2, Targets = new() { "nas" }, RemoteFolder = "SQL" });
         Page(typeof(FolderBackupPage), "isler.png");
         {
+            var detailRun = Db.StartRun("job", job.Id, job.Name);
+            File.WriteAllLines(RunLog.RunFile(detailRun), new[]
+            {
+                $"{DateTime.Now:yyyy-MM-dd} 02:00:02  === Yedekleme: Muhasebe Yedek ===",
+                $"{DateTime.Now:yyyy-MM-dd} 02:00:04  [Muhasebe] fark yedeği: 7 yeni/değişen, 0 silinen dosya",
+                $"{DateTime.Now:yyyy-MM-dd} 02:00:05  [Muhasebe.7z] sıkıştırılıyor...",
+                $"{DateTime.Now:yyyy-MM-dd} 02:04:41  [Muhasebe.7z] doğrulanıyor (812,4 MB)...",
+                $"{DateTime.Now:yyyy-MM-dd} 02:05:12  [Muhasebe.7z] gönderiliyor: gdrive:Backup360",
+                $"{DateTime.Now:yyyy-MM-dd} 02:09:55  [Muhasebe.7z] tamam.",
+                $"{DateTime.Now:yyyy-MM-dd} 02:09:56    değişmedi, atlandı: Arsiv",
+                $"{DateTime.Now:yyyy-MM-dd} 02:09:57  [Satis] tam yedek",
+                $"{DateTime.Now:yyyy-MM-dd} 02:09:58  [Satis.7z] sıkıştırılıyor...",
+            });
+            Db.RecordBackup("gdrive", "Backup360", "Muhasebe_20261209-020002.7z", job.Id, job.Name, 851_000_000, "abc");
+            Shot(new JobDetailWindow(job), "is-ayrinti.png", null, 1500);
+            Db.FinishRun(detailRun, "success", "2 öğe", 851_000_000);
+        }
+        {
             // Yan menüdeki gruba tıklamak işin sayfasını açar.
             var w = new MainWindow("admin") { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000, Top = -6000, ShowInTaskbar = false };
             w.Show();

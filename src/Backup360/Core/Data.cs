@@ -275,6 +275,32 @@ public static class Db
         Exec("UPDATE runs SET ended=$e,status='failed',detail=$d WHERE kind=$k AND ref_id=$r AND status='running'",
             ("$e", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)), ("$d", Interrupted), ("$k", kind), ("$r", refId));
 
+    /// <summary>
+    /// İşin olağan süresi: son beş başarılı ya da uyarılı çalışmanın ortanca süresi (saniye); geçmiş yoksa -1.
+    /// Canlı kartta toplam kalan süre bundan tahmin edilir.
+    /// </summary>
+    public static double TypicalRunSeconds(string kind, long refId)
+    {
+        var list = Query("SELECT started, ended FROM runs WHERE kind=$k AND ref_id=$r AND status IN ('success','warning') AND ended IS NOT NULL ORDER BY id DESC LIMIT 5",
+                r => DateTime.TryParse(r.GetString(0), CultureInfo.InvariantCulture, DateTimeStyles.None, out var s) && DateTime.TryParse(r.GetString(1), CultureInfo.InvariantCulture, DateTimeStyles.None, out var e) ? (e - s).TotalSeconds : -1,
+                ("$k", kind), ("$r", refId))
+            .Where(x => x > 0).Order().ToList();
+        return list.Count == 0 ? -1 : list[list.Count / 2];
+    }
+
+    /// <summary>Zorla durdurulan işin açık çalışmasını "iptal" olarak kapatır ve notu çalışma günlüğüne ekler.</summary>
+    public static void ForceCancelRuns(string kind, long refId, string note)
+    {
+        var now = DateTime.Now;
+        foreach (var run in Query($"SELECT {RunColumns} FROM runs WHERE kind=$k AND ref_id=$r AND status='running'", MapRun, ("$k", kind), ("$r", refId)))
+        {
+            Exec("UPDATE runs SET ended=$e,status='canceled',detail=$d WHERE id=$i AND status='running'",
+                ("$e", now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)), ("$d", note), ("$i", run.Id));
+            try { File.AppendAllText(RunLog.RunFile(run.Id), $"{now:HH:mm:ss}  {note}{Environment.NewLine}"); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
     /// <summary>Canlı süreci kalmamış çalışmaları kapatır. Yeni başlayan iş etkilenmesin diye son iki dakika atlanır.</summary>
     public static int CloseOrphanRuns(ICollection<string> liveKeys)
     {
@@ -299,6 +325,15 @@ public static class Db
 
     public static List<RunRecord> RecentRuns(int limit = 300) =>
         Query($"SELECT {RunColumns} FROM runs ORDER BY id DESC LIMIT $l", MapRun, ("$l", limit));
+
+    public static List<RunRecord> RunsOf(string kind, long refId, int limit = 30) =>
+        Query($"SELECT {RunColumns} FROM runs WHERE kind=$k AND ref_id=$r ORDER BY id DESC LIMIT $l", MapRun, ("$k", kind), ("$r", refId), ("$l", limit));
+
+    /// <summary>İşin hedeflere gönderilmiş yedekleri, en yenisi önce.</summary>
+    public static List<(string Created, string Target, string Path, long Size, string Status)> BackupsOf(long jobId, int limit = 500) =>
+        Query("SELECT created,target,base,path,size,status FROM backup_files WHERE job_id=$j ORDER BY created DESC LIMIT $l",
+            r => (r.GetString(0), r.GetString(1), (r.GetString(2).Length > 0 ? r.GetString(2) + "/" : "") + r.GetString(3), r.GetInt64(4), r.GetString(5)),
+            ("$j", jobId), ("$l", limit));
 
     public static RunRecord? LastRun(string kind, long refId) =>
         Query($"SELECT {RunColumns} FROM runs WHERE kind=$k AND ref_id=$r ORDER BY id DESC LIMIT 1", MapRun, ("$k", kind), ("$r", refId)).FirstOrDefault();
