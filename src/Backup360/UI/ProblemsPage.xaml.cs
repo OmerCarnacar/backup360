@@ -8,9 +8,9 @@ using WUI = Wpf.Ui.Controls;
 
 namespace Backup360.UI;
 
-public sealed record OpenProblemRow(List<long> Ids, string When, string Level, Brush Brush, string Job, string Item, string Count, string Message, string Advice, string Go, string Kind, long RefId);
+public sealed record OpenProblemRow(List<long> Ids, string When, string Level, Brush Brush, string Job, string Item, string Count, string Message, string Advice, string Go, string Kind, long RefId, string Detail = "");
 
-public sealed record ProblemLogRow(string Day, string Clock, string Level, Brush Brush, string Job, string Item, string Message, string State);
+public sealed record ProblemLogRow(string Day, string Clock, string Level, Brush Brush, string Job, string Item, string Message, string State, string Detail = "");
 
 public partial class ProblemsPage
 {
@@ -40,7 +40,7 @@ public partial class ProblemsPage
                 var last = g.OrderByDescending(p => p.Id).First();
                 var (text, brush) = Level(g.Key.Level);
                 var (advice, go) = Problems.Advice(last.Message);
-                return (last.Id, Row: new OpenProblemRow(g.Select(p => p.Id).ToList(), When(last.Time), text, brush, g.Key.Name, g.Key.Item.Length > 0 ? g.Key.Item : "(işin tamamı)", g.Count().ToString(), last.Message, advice, go, g.Key.Kind, g.Key.RefId));
+                return (last.Id, Row: new OpenProblemRow(g.Select(p => p.Id).ToList(), When(last.Time), text, brush, g.Key.Name, g.Key.Item.Length > 0 ? g.Key.Item : "(işin tamamı)", g.Count().ToString(), Problems.Summary(last.Message), advice, go, g.Key.Kind, g.Key.RefId, last.Message));
             })
             .OrderBy(x => x.Row.Level == "Hata" ? 0 : 1).ThenByDescending(x => x.Id)
             .Select(x => x.Row).ToList();
@@ -87,7 +87,7 @@ public partial class ProblemsPage
         {
             var (text, brush) = Level(p.Level);
             var parsed = DateTime.TryParse(p.Time, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d);
-            return new ProblemLogRow(parsed ? d.ToString("dd.MM.yyyy ddd", Turkish) : p.Time, parsed ? d.ToString("HH:mm") : "", text, brush, p.Name, p.Item, p.Message, p.IsOpen ? "Açık" : "Çözüldü");
+            return new ProblemLogRow(parsed ? d.ToString("dd.MM.yyyy ddd", Turkish) : p.Time, parsed ? d.ToString("HH:mm") : "", text, brush, p.Name, p.Item, Problems.Summary(p.Message), p.IsOpen ? "Açık" : "Çözüldü", p.Message);
         }).ToList();
         LogGrid.ItemsSource = rows;
         LogEmpty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -101,7 +101,7 @@ public partial class ProblemsPage
         RetryButton.IsEnabled = row is { Kind: "job" or "rule" };
         if (row == null) return;
         AdviceBar.Title = $"{row.Job}  ·  {row.Item}";
-        AdviceBar.Message = row.Advice;
+        AdviceBar.Message = row.Detail == row.Message || row.Detail.Length == 0 ? row.Advice : row.Advice + Environment.NewLine + Environment.NewLine + "Ayrıntı: " + row.Detail;
         AdviceBar.Severity = row.Level == "Hata" ? WUI.InfoBarSeverity.Error : WUI.InfoBarSeverity.Warning;
     }
 

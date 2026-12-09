@@ -780,11 +780,25 @@ public static class BackupRunner
                     log.Write($"  Düşük etki modu: sıkıştırma düşük öncelikle, en çok {Archiver.LowImpactThreads} çekirdekle" +
                         (compress ? "; SQL Server yedeği sunucuda sıkıştırılıyor." : "; bu SQL Server sürümü (Express) yedek sıkıştırmayı desteklemiyor, sunucuda sıkıştırılmadan alınıyor."));
                 }
+                var logs = new Dictionary<string, MsSql.LogState>();
+                try { logs = await MsSql.LogStatesAsync(job, ct); }
+                catch (Microsoft.Data.SqlClient.SqlException e) { log.Write("  not: işlem günlüğü doluluğu okunamadı: " + e.Message); }
                 foreach (var db in chosen)
                 {
                     var decision = AlwaysOn.Decide(db, job.DbType, job.DbAgPolicy, job.DbCopyOnly);
                     if (decision.Kind != DecisionKind.Run) { Note(decision.Kind, db.Name, decision.Reason); continue; }
                     var name = $"{Cloud.SafeName(db.Name)}_{job.DbType.ToUpperInvariant()}";
+                    if (MsSql.LogCheck(db.Name, logs.GetValueOrDefault(db.Name), job.DbType) is { } logIssue)
+                    {
+                        if (logIssue.Fail)
+                        {
+                            log.Write($"[{name}] HATA: {logIssue.Message}");
+                            preErrors.Add($"{db.Name}: {logIssue.Message}");
+                            continue;
+                        }
+                        log.Write($"  uyarı: {db.Name} {logIssue.Message}");
+                        warnings = true;
+                    }
                     if (db.InAg) log.Write($"  {db.Name}: Always On {db.AgName}, rol {db.Role}" + (decision.CopyOnly ? ", COPY_ONLY" : ""));
                     plan.Add((name, async () =>
                     {

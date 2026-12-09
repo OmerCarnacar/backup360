@@ -66,6 +66,14 @@ public static class Problems
     public static (string Text, string Go) Advice(string message)
     {
         bool Has(params string[] parts) => parts.Any(p => message.Contains(p, StringComparison.OrdinalIgnoreCase));
+        if (LogFull(message) is { } full)
+            return (full.Wait switch
+            {
+                "LOG_BACKUP" => $"SQL Server'da {full.Db} veritabanının işlem günlüğü (log dosyası) doldu, çünkü günlük yedeği (log yedeği) alınmıyor. Veritabanı tam kurtarma modunda (FULL); bu modda günlük yalnızca log yedeği alınınca boşalır. Günlük dolu kaldıkça veritabanına yazılamaz, bu veritabanını kullanan programlar hata verebilir. Acil: SQL Server'da bu veritabanının log yedeğini alın (ya da bilgi işlem/DBA'ya bildirin), sonra düzenli log yedeği planlayın. Backup360'ta SQL Yedekleme → Yeni iş → Yedek türü \"Günlük (Log)\" ile saatte bir alınabilir.",
+                "ACTIVE_TRANSACTION" => $"SQL Server'da {full.Db} veritabanının işlem günlüğü doldu, çünkü çok uzun süren açık bir işlem var. Bilgi işlem/DBA ile açık işlemi bulup (DBCC OPENTRAN) bitirin; ardından işi yeniden çalıştırın.",
+                "AVAILABILITY_REPLICA" => $"SQL Server'da {full.Db} veritabanının işlem günlüğü doldu, çünkü Always On ikincil replikası geride kalmış ya da bağlı değil. Yedek Sağlığı sayfasındaki Always On durumunu kontrol edin; replika eşitlenince günlük boşalır.",
+                _ => $"SQL Server'da {full.Db} veritabanının işlem günlüğü doldu ({full.Wait}). Günlük dosyasının bulunduğu diskte yer olduğunu ve günlüğün büyüme sınırını bilgi işlem/DBA ile kontrol edin.",
+            }, GoJob);
         if (Has("Zamanlanmış görevler başlatılamıyor"))
             return ("Windows parolası değişmiş ya da hesabın toplu iş hakkı kaldırılmış; hiçbir zamanlanmış yedek çalışmıyor. Ayarlar → Zamanlanmış yedekler bölümünden Windows parolasını yeniden girin.", GoSettings);
         if (Has("diskinde yer yetersiz", "diski dolmak üzere"))
@@ -99,6 +107,22 @@ public static class Problems
         if (Has("zaman aşımı", "bağlantı", "kaldığı yerden", "yanıt vermedi"))
             return ("Bağlantı kesildi. İnternet bağlantısını kontrol edip işi yeniden çalıştırın; gönderim kaldığı yerden sürer.", GoRetry);
         return ("İşi yeniden çalıştırın. Sorun sürerse Canlı Günlük'te bu işin ayrıntılı kaydına bakın.", GoRetry);
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex LogFullPattern = new(
+        @"transaction log for database '(?<db>[^']+)' is full(?: due to '(?<wait>[^']+)')?", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private static (string Db, string Wait)? LogFull(string message) =>
+        LogFullPattern.Match(message) is { Success: true } m ? (m.Groups["db"].Value, m.Groups["wait"].Success ? m.Groups["wait"].Value : "") : null;
+
+    /// <summary>Listede gösterilecek kısa, Türkçe özet; tam ileti ayrıntıda görünür.</summary>
+    public static string Summary(string message)
+    {
+        if (LogFull(message) is { } full)
+            return full.Wait == "LOG_BACKUP"
+                ? $"{full.Db} işlem günlüğü dolu: log yedeği alınmıyor, veritabanına yazılamayabilir"
+                : $"{full.Db} işlem günlüğü dolu ({full.Wait})";
+        return message.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? message;
     }
 
     private static string Now() => DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);

@@ -156,6 +156,7 @@ public class ScreenTests
         Problems.Capture("job", job.Id, job.Name, "[Satis.7z] HATA: gdrive: Hedefin depolama alanı dolu.");
         Problems.Capture("job", job.Id, job.Name, @"  uyarı: yedeklenemedi: D:\Sirket\Muhasebe\2026\acik-defter.xlsx : Dosya başka bir işlem tarafından kullanılıyor.");
         Problems.Capture("job", 2, "ERP Veritabanı", "HATA: Hedef bağlı değil: nas");
+        Problems.Capture("job", 2, "ERP Veritabanı", "[Muhasebe_FULL] HATA: The transaction log for database 'Muhasebe' is full due to 'LOG_BACKUP' and the holdup lsn is (3977:89158:2).\nOne or more recovery units belonging to database 'Muhasebe' failed to generate a checkpoint. This is typically caused by lack of system resources such as disk or memory.");
         Page(typeof(ProblemsPage), "sorunlar.png");
         Problems.ResolveAll();
         Page(typeof(RestorePage), "geri-yukle.png");

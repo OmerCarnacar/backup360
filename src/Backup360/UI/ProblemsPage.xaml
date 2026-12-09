@@ -15,6 +15,13 @@
             <Setter Property="BorderBrush" Value="{DynamicResource ControlStrongStrokeColorDefaultBrush}" />
             <Setter Property="RowHeight" Value="34" />
         </Style>
+        <!-- Uzun ileti tek satırda kısalır; tamamı üzerine gelince ve alttaki açıklamada görünür. -->
+        <Style x:Key="MessageCell" TargetType="TextBlock">
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="ToolTip" Value="{Binding Detail}" />
+            <Setter Property="ToolTipService.ShowDuration" Value="60000" />
+        </Style>
         <DataTemplate x:Key="LevelCell">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Ellipse Width="8" Height="8" Fill="{Binding Brush}" Margin="0,0,7,0" />
@@ -47,7 +54,7 @@
                         <DataGridTextColumn Header="İş" Binding="{Binding Job}" Width="150" />
                         <DataGridTextColumn Header="Öğe" Binding="{Binding Item}" Width="260" />
                         <DataGridTextColumn Header="Kaç kez" Binding="{Binding Count}" Width="70" />
-                        <DataGridTextColumn Header="Son ileti" Binding="{Binding Message}" Width="*" />
+                        <DataGridTextColumn Header="Son ileti" Binding="{Binding Message}" Width="*" ElementStyle="{StaticResource MessageCell}" />
                     </DataGrid.Columns>
                 </DataGrid>
                 <TextBlock x:Name="OpenEmpty" Text="Açık sorun yok. Tüm öğeler yedeklendi ve aktarıldı." Style="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
@@ -83,7 +90,7 @@
                         <DataGridTemplateColumn Header="Tür" Width="85" CellTemplate="{StaticResource LevelCell}" />
                         <DataGridTextColumn Header="İş" Binding="{Binding Job}" Width="150" />
                         <DataGridTextColumn Header="Öğe" Binding="{Binding Item}" Width="220" />
-                        <DataGridTextColumn Header="Açıklama" Binding="{Binding Message}" Width="*" />
+                        <DataGridTextColumn Header="Açıklama" Binding="{Binding Message}" Width="*" ElementStyle="{StaticResource MessageCell}" />
                         <DataGridTextColumn Header="Durum" Binding="{Binding State}" Width="120" />
                     </DataGrid.Columns>
                 </DataGrid>

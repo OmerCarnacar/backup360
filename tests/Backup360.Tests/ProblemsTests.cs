@@ -70,12 +70,23 @@ public class ProblemsTests
     [InlineData("Bağlantı uzun süre kurulamadı; gönderim sonraki çalıştırmada kaldığı yerden sürer.", "retry", "kaldığı yerden")]
     [InlineData("kaynak bulunamadı: E:\\Projeler", "job", "Kaynaklar sekmesini")]
     [InlineData("Parmak izi değişmiş: dosya bozulmuş veya değiştirilmiş", "health", "Yedek Sağlığı")]
+    [InlineData("The transaction log for database 'Muhasebe' is full due to 'LOG_BACKUP' and the holdup lsn is (3977:89158:2).", "job", "log yedeğini alın")]
+    [InlineData("The transaction log for database 'ERP' is full due to 'ACTIVE_TRANSACTION'.", "job", "DBCC OPENTRAN")]
     [InlineData("bilinmeyen bir şey oldu", "retry", "yeniden çalıştırın")]
     public void Every_problem_gets_a_concrete_next_step(string message, string go, string expected)
     {
         var (text, where) = Problems.Advice(message);
         Assert.Equal(go, where);
         Assert.Contains(expected, text);
+    }
+
+    [Fact]
+    public void Long_sql_errors_get_a_short_turkish_summary()
+    {
+        var message = "The transaction log for database 'Muhasebe' is full due to 'LOG_BACKUP' and the holdup lsn is (3977:89158:2).\nOne or more recovery units belonging to database 'Muhasebe' failed to generate a checkpoint.";
+        Assert.Equal("Muhasebe işlem günlüğü dolu: log yedeği alınmıyor, veritabanına yazılamayabilir", Problems.Summary(message));
+        Assert.Equal("ilk satır", Problems.Summary("ilk satır\nikinci satır"));
+        Assert.Equal("Hedef bağlı değil: nas", Problems.Summary("Hedef bağlı değil: nas"));
     }
 
     [Fact]

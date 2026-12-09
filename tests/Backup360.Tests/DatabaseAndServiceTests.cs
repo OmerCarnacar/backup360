@@ -282,6 +282,65 @@ public class DatabaseTests
         finally { await Drop(name); }
     }
 
+    [Theory]
+    [InlineData(99.6, "LOG_BACKUP", "full", true, "is full due to 'LOG_BACKUP'")]
+    [InlineData(100, "NOTHING", "diff", true, "is full (%100 dolu)")]
+    [InlineData(99.6, "LOG_BACKUP", "log", null, "")]          // log yedeği günlüğü boşaltır, engellenmez
+    [InlineData(93, "LOG_BACKUP", "full", false, "düzenli log yedeği")]
+    [InlineData(93, "CHECKPOINT", "full", null, "")]
+    [InlineData(40, "LOG_BACKUP", "full", null, "")]
+    public void Full_transaction_log_stops_the_backup_before_it_hangs(double percent, string wait, string type, bool? fail, string expected)
+    {
+        var check = MsSql.LogCheck("Muhasebe", new MsSql.LogState(percent, wait), type);
+        Assert.Equal(fail, check?.Fail);
+        if (check is { } c) Assert.Contains(expected, c.Message);
+        Assert.Null(MsSql.LogCheck("Muhasebe", null, "full"));
+    }
+
+    [Fact]
+    public async Task Database_with_full_log_fails_fast_and_others_are_still_backed_up()
+    {
+        using var s = new Sandbox();
+        var (full, ok) = ("b360_" + Guid.NewGuid().ToString("N")[..8], "b360_" + Guid.NewGuid().ToString("N")[..8]);
+        var bak = Directory.CreateDirectory(Path.Combine(s.Root, "bak")).FullName;
+        var files = Directory.CreateDirectory(Path.Combine(s.Root, "mdf")).FullName;
+        await Sql($"CREATE DATABASE [{full}] ON (NAME=d, FILENAME='{files}\\{full}.mdf') LOG ON (NAME=l, FILENAME='{files}\\{full}.ldf', SIZE=1MB, MAXSIZE=1MB, FILEGROWTH=0)");
+        await Sql($"CREATE DATABASE [{ok}] ON (NAME=d, FILENAME='{files}\\{ok}.mdf') LOG ON (NAME=l, FILENAME='{files}\\{ok}.ldf')");
+        try
+        {
+            // Tam kurtarma modunda ilk tam yedekten sonra günlük, log yedeği alınmadıkça boşalmaz.
+            await Sql($"ALTER DATABASE [{full}] SET RECOVERY FULL; ALTER DATABASE [{full}] SET AUTO_CLOSE OFF; BACKUP DATABASE [{full}] TO DISK='NUL'");
+            try { await Sql("CREATE TABLE t(a char(4000)); WHILE 1=1 INSERT t VALUES ('x')", full); }
+            catch (Microsoft.Data.SqlClient.SqlException e) when (e.Number == 9002) { }
+            var job = DbJob("Gunluk", "mssql");
+            job.DbServer = LocalDb;
+            job.DbNames = new() { full, ok };
+            job.DbBackupDir = bak;
+            Db.Save(job);
+            var states = await MsSql.LogStatesAsync(job, default);
+            Assert.True(states.ContainsKey(full), string.Join(", ", states.Keys));
+            Assert.True(states[full].PercentUsed >= MsSql.LogFullPercent, $"%{states[full].PercentUsed} {states[full].Wait}");
+            Assert.Equal("LOG_BACKUP", states[full].Wait);
+
+            var lines = new List<string>();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var r = await BackupRunner.RunAsync(job.Id, l => { lock (lines) lines.Add(l); }, default);
+            Assert.True(watch.Elapsed < TimeSpan.FromMinutes(2), watch.Elapsed.ToString());
+            Assert.Equal("failed", r.Status);
+            lock (lines) Assert.Contains(lines, l => l.Contains($"[{full}_FULL] HATA: The transaction log for database '{full}' is full due to 'LOG_BACKUP'"));
+            Assert.Single(Directory.GetFiles(s.Cloud1, $"{ok}_FULL_*.7z", SearchOption.AllDirectories));
+            Assert.Empty(Directory.GetFiles(s.Cloud1, $"{full}_FULL_*", SearchOption.AllDirectories));
+            var open = Problems.List(0, true).Single(p => p.Item == $"{full}_FULL");
+            Assert.Contains("log yedeğini alın", Problems.Advice(open.Message).Text);
+        }
+        finally
+        {
+            try { await Sql($"BACKUP LOG [{full}] TO DISK='NUL'"); } catch (Microsoft.Data.SqlClient.SqlException) { }
+            await Drop(full);
+            await Drop(ok);
+        }
+    }
+
     [Fact]
     public async Task Security_notes_flag_sa_without_changing_server()
     {

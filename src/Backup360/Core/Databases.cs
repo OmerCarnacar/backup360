@@ -95,6 +95,52 @@ public static class MsSql
         return c;
     }
 
+    /// <summary>Veritabanının işlem günlüğü: doluluk yüzdesi ve neden boşaltılamadığı (log_reuse_wait_desc).</summary>
+    public sealed record LogState(double PercentUsed, string Wait);
+
+    /// <summary>
+    /// Tüm veritabanlarının günlük doluluğu tek sorguda okunur. Yetki yoksa (VIEW SERVER STATE) boş döner;
+    /// denetim yapılamaması yedeği durdurmaz.
+    /// </summary>
+    public static async Task<Dictionary<string, LogState>> LogStatesAsync(Job j, CancellationToken ct)
+    {
+        var result = new Dictionary<string, LogState>(StringComparer.OrdinalIgnoreCase);
+        await using var c = await OpenAsync(j, ct);
+        var waits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        await using (var cmd = new SqlCommand("SELECT name, log_reuse_wait_desc FROM sys.databases", c))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+            while (await r.ReadAsync(ct)) waits[r.GetString(0)] = r.IsDBNull(1) ? "" : r.GetString(1);
+        // Tüm sürümlerde (Express ve LocalDB dahil) çalışır: Database Name, Log Size (MB), Log Space Used (%), Status.
+        await using (var cmd = new SqlCommand("DBCC SQLPERF(LOGSPACE) WITH NO_INFOMSGS", c))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+            while (await r.ReadAsync(ct))
+            {
+                var name = r.GetString(0);
+                result[name] = new LogState(Convert.ToDouble(r.GetValue(2), System.Globalization.CultureInfo.InvariantCulture), waits.GetValueOrDefault(name, ""));
+            }
+        return result;
+    }
+
+    public const double LogFullPercent = 99, LogWarnPercent = 90;
+
+    /// <summary>
+    /// Günlüğü dolu veritabanında tam/fark yedeği SQL Server'ın denetim noktasını (checkpoint) bekler ve saatlerce
+    /// asılı kalıp sonunda hata verir; diğer veritabanlarının yedeği de bu sürede bekler. Bu durumda yedek hiç
+    /// başlatılmaz, hata hemen bildirilir. Günlük yedeği günlüğü boşaltan işlemdir, onu asla engellemez.
+    /// </summary>
+    public static (bool Fail, string Message)? LogCheck(string db, LogState? state, string dbType)
+    {
+        if (state == null || dbType == "log") return null;
+        var percent = state.PercentUsed.ToString("0.#", System.Globalization.CultureInfo.GetCultureInfo("tr-TR"));
+        var reason = state.Wait is "" or "NOTHING" ? "" : $" due to '{state.Wait}'";
+        if (state.PercentUsed >= LogFullPercent)
+            return (true, $"The transaction log for database '{db}' is full{reason} (%{percent} dolu). Yedek başlatılmadı: SQL Server bu durumda yedeği saatlerce bekletip sonunda hata veriyor.");
+        if (state.PercentUsed >= LogWarnPercent && state.Wait is not ("" or "NOTHING" or "CHECKPOINT"))
+            return (false, $"işlem günlüğü %{percent} dolu ve boşaltılamıyor ({state.Wait}); dolarsa veritabanına yazılamaz ve yedek alınamaz." +
+                (state.Wait == "LOG_BACKUP" ? " Bu veritabanı için düzenli log yedeği alın." : ""));
+        return null;
+    }
+
     private const string PlainQuery =
         "SELECT d.name, d.state_desc, d.recovery_model_desc, CAST(0 AS bit), CAST(NULL AS sysname), CAST(NULL AS nvarchar(60)), CAST(NULL AS nvarchar(60)), CAST(1 AS bit) FROM sys.databases d WHERE d.name <> 'tempdb' ORDER BY d.name";
 
