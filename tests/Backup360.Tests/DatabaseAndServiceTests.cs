@@ -332,15 +332,17 @@ public class DatabaseTests
     }
 
     [Theory]
-    [InlineData(99.6, "LOG_BACKUP", "full", true, "is full due to 'LOG_BACKUP'")]
-    [InlineData(100, "NOTHING", "diff", true, "is full (%100 dolu)")]
-    [InlineData(99.6, "LOG_BACKUP", "log", null, "")]          // log yedeği günlüğü boşaltır, engellenmez
-    [InlineData(93, "LOG_BACKUP", "full", false, "düzenli log yedeği")]
-    [InlineData(93, "CHECKPOINT", "full", null, "")]
-    [InlineData(40, "LOG_BACKUP", "full", null, "")]
-    public void Full_transaction_log_stops_the_backup_before_it_hangs(double percent, string wait, string type, bool? fail, string expected)
+    [InlineData(99.6, "LOG_BACKUP", false, "full", true, "is full due to 'LOG_BACKUP'")]
+    [InlineData(100, "NOTHING", false, "diff", true, "is full (%100 dolu, dosya büyüyemiyor)")]
+    [InlineData(99.8, "LOG_BACKUP", true, "full", false, "düzenli log yedeği")]   // büyüyebilen günlük dolu değildir: yedek alınır, uyarılır
+    [InlineData(100, "NOTHING", true, "full", null, "")]
+    [InlineData(99.6, "LOG_BACKUP", false, "log", null, "")]          // log yedeği günlüğü boşaltır, engellenmez
+    [InlineData(93, "LOG_BACKUP", true, "full", false, "düzenli log yedeği")]
+    [InlineData(93, "CHECKPOINT", true, "full", null, "")]
+    [InlineData(40, "LOG_BACKUP", true, "full", null, "")]
+    public void Full_transaction_log_stops_the_backup_before_it_hangs(double percent, string wait, bool canGrow, string type, bool? fail, string expected)
     {
-        var check = MsSql.LogCheck("Muhasebe", new MsSql.LogState(percent, wait), type);
+        var check = MsSql.LogCheck("Muhasebe", new MsSql.LogState(percent, wait, canGrow), type);
         Assert.Equal(fail, check?.Fail);
         if (check is { } c) Assert.Contains(expected, c.Message);
         Assert.Null(MsSql.LogCheck("Muhasebe", null, "full"));
@@ -370,6 +372,8 @@ public class DatabaseTests
             Assert.True(states.ContainsKey(full), string.Join(", ", states.Keys));
             Assert.True(states[full].PercentUsed >= MsSql.LogFullPercent, $"%{states[full].PercentUsed} {states[full].Wait}");
             Assert.Equal("LOG_BACKUP", states[full].Wait);
+            Assert.False(states[full].CanGrow);
+            Assert.True(states.GetValueOrDefault(ok)?.CanGrow ?? true);   // LocalDB kapalı (AUTO_CLOSE) veritabanını listelemeyebilir
 
             var lines = new List<string>();
             var watch = System.Diagnostics.Stopwatch.StartNew();

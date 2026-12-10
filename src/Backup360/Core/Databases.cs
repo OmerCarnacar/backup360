@@ -113,8 +113,27 @@ public static class MsSql
     public static List<DbInfo> LargestFirst(IEnumerable<DbInfo> dbs, IReadOnlyDictionary<string, long> sizes) =>
         dbs.OrderByDescending(d => sizes.TryGetValue(d.Name, out var s) ? s : -1).ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToList();
 
-    /// <summary>Veritabanının işlem günlüğü: doluluk yüzdesi ve neden boşaltılamadığı (log_reuse_wait_desc).</summary>
-    public sealed record LogState(double PercentUsed, string Wait);
+    /// <summary>
+    /// Veritabanının işlem günlüğü: doluluk yüzdesi, neden boşaltılamadığı (log_reuse_wait_desc) ve dosyanın
+    /// büyüyüp büyüyemeyeceği. Büyüyebilen günlük %100 görünse de dolu değildir: SQL Server dosyayı büyütür ve
+    /// yedek alınır. Büyüme durumu okunamazsa büyüyebilir sayılır; emin olunmadan yedek engellenmez.
+    /// </summary>
+    public sealed record LogState(double PercentUsed, string Wait, bool CanGrow = true);
+
+    // Günlük dosyası büyüyemez: büyüme kapalı, üst sınıra ulaşmış ya da diskte bir büyüme adımı kadar yer yok.
+    private const string LogGrowthQuery = """
+        SELECT d.name,
+               MAX(CASE WHEN mf.growth = 0 THEN 0
+                        WHEN mf.max_size NOT IN (-1, 268435456) AND mf.size >= mf.max_size THEN 0
+                        WHEN vs.available_bytes IS NOT NULL AND vs.available_bytes <
+                             CASE WHEN mf.is_percent_growth = 1 THEN CAST(mf.size AS bigint) * 8192 * mf.growth / 100
+                                  ELSE CAST(mf.growth AS bigint) * 8192 END THEN 0
+                        ELSE 1 END)
+        FROM sys.databases d
+        JOIN sys.master_files mf ON mf.database_id = d.database_id AND mf.type = 1
+        OUTER APPLY sys.dm_os_volume_stats(mf.database_id, mf.file_id) vs
+        GROUP BY d.name
+        """;
 
     /// <summary>
     /// Tüm veritabanlarının günlük doluluğu tek sorguda okunur. Yetki yoksa (VIEW SERVER STATE) boş döner;
@@ -136,23 +155,33 @@ public static class MsSql
                 var name = r.GetString(0);
                 result[name] = new LogState(Convert.ToDouble(r.GetValue(2), System.Globalization.CultureInfo.InvariantCulture), waits.GetValueOrDefault(name, ""));
             }
+        try
+        {
+            await using var cmd = new SqlCommand(LogGrowthQuery, c);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+                if (result.TryGetValue(r.GetString(0), out var state) && !r.IsDBNull(1) && r.GetInt32(1) == 0)
+                    result[r.GetString(0)] = state with { CanGrow = false };
+        }
+        catch (SqlException) { }   // yetki yoksa büyüyebilir sayılır
         return result;
     }
 
     public const double LogFullPercent = 99, LogWarnPercent = 90;
 
     /// <summary>
-    /// Günlüğü dolu veritabanında tam/fark yedeği SQL Server'ın denetim noktasını (checkpoint) bekler ve saatlerce
-    /// asılı kalıp sonunda hata verir; diğer veritabanlarının yedeği de bu sürede bekler. Bu durumda yedek hiç
-    /// başlatılmaz, hata hemen bildirilir. Günlük yedeği günlüğü boşaltan işlemdir, onu asla engellemez.
+    /// Günlüğü dolu ve büyüyemeyen veritabanında tam/fark yedeği SQL Server'ın denetim noktasını (checkpoint) bekler,
+    /// saatlerce asılı kalıp sonunda hata verir; diğer veritabanlarının yedeği de bu sürede bekler. Bu durumda yedek
+    /// hiç başlatılmaz, hata hemen bildirilir. Günlük büyüyebiliyorsa yedek alınır, yalnızca uyarılır. Günlük
+    /// yedeği günlüğü boşaltan işlemdir, onu asla engellemez.
     /// </summary>
     public static (bool Fail, string Message)? LogCheck(string db, LogState? state, string dbType)
     {
         if (state == null || dbType == "log") return null;
         var percent = state.PercentUsed.ToString("0.#", System.Globalization.CultureInfo.GetCultureInfo("tr-TR"));
         var reason = state.Wait is "" or "NOTHING" ? "" : $" due to '{state.Wait}'";
-        if (state.PercentUsed >= LogFullPercent)
-            return (true, $"The transaction log for database '{db}' is full{reason} (%{percent} dolu). Yedek başlatılmadı: SQL Server bu durumda yedeği saatlerce bekletip sonunda hata veriyor.");
+        if (state.PercentUsed >= LogFullPercent && !state.CanGrow)
+            return (true, $"The transaction log for database '{db}' is full{reason} (%{percent} dolu, dosya büyüyemiyor). Yedek başlatılmadı: SQL Server bu durumda yedeği saatlerce bekletip sonunda hata veriyor.");
         if (state.PercentUsed >= LogWarnPercent && state.Wait is not ("" or "NOTHING" or "CHECKPOINT"))
             return (false, $"işlem günlüğü %{percent} dolu ve boşaltılamıyor ({state.Wait}); dolarsa veritabanına yazılamaz ve yedek alınamaz." +
                 (state.Wait == "LOG_BACKUP" ? " Bu veritabanı için düzenli log yedeği alın." : ""));
