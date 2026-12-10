@@ -55,6 +55,8 @@ public class StopTests
         Assert.Equal(("canceled", "zorla sonlandırıldı"), (last.Status, last.Detail));
         Assert.NotNull(last.Ended);
         Assert.Contains("zorla sonlandırıldı", File.ReadAllText(RunLog.RunFile(run)));
+        // Not, günlüğün satır biçiminde yazılır; adım adım görünümde kendi adımı olarak çıkar.
+        Assert.Contains(RunSteps.ReadRun(run, false), i => i.Steps.Any(step => step.Text == "zorla sonlandırıldı"));
     }
 
     [Fact]

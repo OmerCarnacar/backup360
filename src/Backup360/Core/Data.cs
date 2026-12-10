@@ -296,7 +296,7 @@ public static class Db
         {
             Exec("UPDATE runs SET ended=$e,status='canceled',detail=$d WHERE id=$i AND status='running'",
                 ("$e", now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)), ("$d", note), ("$i", run.Id));
-            try { File.AppendAllText(RunLog.RunFile(run.Id), $"{now:HH:mm:ss}  {note}{Environment.NewLine}"); }
+            try { File.AppendAllText(RunLog.RunFile(run.Id), $"{now:yyyy-MM-dd HH:mm:ss}  {note}{Environment.NewLine}"); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }

@@ -509,6 +509,60 @@ public static class BackupRunner
         }
     }
 
+    /// <summary>
+    /// Veritabanı yedeği adımlarının canlı göstergesi. Yedek tek başına sürerken ana göstergeye yazar; aynı anda bir
+    /// arşiv sıkıştırılıyorsa ana gösterge sıkıştırmanındır, yedek alt satırda görünür. Böylece ikisinin adı ve
+    /// yüzdesi birbirine karışmaz.
+    /// </summary>
+    private sealed class ProduceProgress(RunLog log)
+    {
+        private readonly object _gate = new();
+        private string? _stage, _item;
+        private int _percent = -1;
+        private bool _front = true;
+        public SendBoard? Board { get; set; }
+
+        public void Stage(string stage, string item)
+        {
+            lock (_gate) { _stage = stage; _item = item; _percent = -1; Publish(true); }
+        }
+
+        public void Percent(int percent)
+        {
+            lock (_gate) { if (_stage == null || _percent == percent) return; _percent = percent; Publish(false); }
+        }
+
+        public void Front(bool front)
+        {
+            lock (_gate)
+            {
+                if (_front == front) return;
+                _front = front;
+                if (_item == null) return;
+                if (front) Board?.Remove(_item);
+                Publish(true);
+            }
+        }
+
+        /// <summary>Yedek bitti (ya da hata verdi): alt satırdaki kaydı kalkar.</summary>
+        public void Finished()
+        {
+            lock (_gate)
+            {
+                if (_item != null && !_front) Board?.Remove(_item);
+                _stage = _item = null; _percent = -1;
+            }
+        }
+
+        private void Publish(bool stageChanged)
+        {
+            var (stage, item, percent) = (_stage!, _item!, _percent);
+            if (!_front && Board != null) { Board.Show(item, stage, percent); return; }
+            if (stageChanged) BackupRunner.Stage(log, stage, item);
+            if (percent >= 0 || !stageChanged) log.Update(l => l.Percent = percent);
+        }
+    }
+
     private static Outcome Finish(ItemRun run, string summary)
     {
         var status = run.Corrupt ? "corrupt" : run.Errors.Count > 0 ? "failed" : run.Warnings ? "warning" : "success";
@@ -754,6 +808,7 @@ public static class BackupRunner
         var warnings = false;
         var restoreSkipped = false;   // çalışma sırasında doğan uyarı: geri yükleme sınavı yapılamadı ya da replika geride kaldı
         var preErrors = new List<string>();
+        var progress = new ProduceProgress(log);
 
         void Note(DecisionKind kind, string db, string reason)
         {
@@ -810,22 +865,22 @@ public static class BackupRunner
                     plan.Add((name, async () =>
                     {
                         var path = Path.Combine(dir, $"{name}_{stamp}.{(job.DbType == "log" ? "trn" : "bak")}");
-                        Stage(log, "sqlbackup", db.Name);
+                        progress.Stage("sqlbackup", db.Name);
                         log.Write($"[{db.Name}] SQL Server yedeği alınıyor ({job.DbType})...");
                         try
                         {
-                            await MsSql.BackupAsync(job, db, job.DbType, decision.CopyOnly, path, p => log.Update(l => l.Percent = p), ct, compress);
+                            await MsSql.BackupAsync(job, db, job.DbType, decision.CopyOnly, path, progress.Percent, ct, compress);
                             if (job.LowImpact && db.Role == "SECONDARY" && await ReportRedoAsync(job, db.Name, log, ct)) restoreSkipped = true;
-                            Stage(log, "sqlverify", db.Name);
+                            progress.Stage("sqlverify", db.Name);
                             log.Write($"[{db.Name}] RESTORE VERIFYONLY...");
-                            await MsSql.VerifyAsync(job, path, p => log.Update(l => l.Percent = p), ct);
+                            await MsSql.VerifyAsync(job, path, progress.Percent, ct);
                             if (job.DbRestoreTest && job.DbType == "full")
                             {
-                                Stage(log, "sqlrestore", db.Name);
+                                progress.Stage("sqlrestore", db.Name);
                                 log.Write($"[{db.Name}] geri yükleme sınavı ve DBCC CHECKDB...");
                                 try
                                 {
-                                    await MsSql.RestoreTestAsync(job, path, p => log.Update(l => l.Percent = p), ct);
+                                    await MsSql.RestoreTestAsync(job, path, progress.Percent, ct);
                                     log.Write($"[{db.Name}] geri yükleme ve CHECKDB temiz.");
                                 }
                                 catch (Microsoft.Data.SqlClient.SqlException e) when (!BackupHealth.IsCorruption(e))
@@ -864,7 +919,7 @@ public static class BackupRunner
                     plan.Add((name, async () =>
                     {
                         var path = Path.Combine(work, $"{name}.sql");
-                        Stage(log, "sqlbackup", db);
+                        progress.Stage("sqlbackup", db);
                         log.Write($"[{db}] mysqldump alınıyor...");
                         await MySqlEngine.DumpAsync(job, db, path, work, ct);
                         return (path, false);
@@ -881,14 +936,14 @@ public static class BackupRunner
                     plan.Add((name, async () =>
                     {
                         var path = Path.Combine(work, $"{name}.dump");
-                        Stage(log, "sqlbackup", db);
+                        progress.Stage("sqlbackup", db);
                         log.Write($"[{db}] pg_dump alınıyor...");
                         await PostgresEngine.DumpAsync(job, db, path, ct);
-                        Stage(log, "sqlverify", db);
+                        progress.Stage("sqlverify", db);
                         await PostgresEngine.VerifyAsync(job, path, ct);
                         if (job.DbRestoreTest)
                         {
-                            Stage(log, "sqlrestore", db);
+                            progress.Stage("sqlrestore", db);
                             log.Write($"[{db}] geri yükleme sınavı...");
                             try
                             {
@@ -913,12 +968,12 @@ public static class BackupRunner
                     plan.Add((name, async () =>
                     {
                         var path = Path.Combine(work, $"{name}.fbk");
-                        Stage(log, "sqlbackup", source);
+                        progress.Stage("sqlbackup", source);
                         log.Write($"[{name}] gbak alınıyor...");
                         await FirebirdEngine.BackupAsync(job, source, path, ct);
                         if (job.DbRestoreTest && FirebirdEngine.IsLocal(job))
                         {
-                            Stage(log, "sqlrestore", source);
+                            progress.Stage("sqlrestore", source);
                             log.Write($"[{name}] geri yükleme sınavı...");
                             try
                             {
@@ -942,7 +997,7 @@ public static class BackupRunner
                     plan.Add((name, async () =>
                     {
                         var path = Path.Combine(work, Path.GetFileName(source));
-                        Stage(log, "sqlbackup", source);
+                        progress.Stage("sqlbackup", source);
                         log.Write($"[{name}] SQLite yedeği alınıyor...");
                         await Task.Run(() => SqliteEngine.Backup(source, path), ct);
                         return (path, false);
@@ -953,7 +1008,8 @@ public static class BackupRunner
 
         var run = new ItemRun(job, work, baseFolder, stamp, password, log, plan.Count * job.Formats.Count) { Warnings = warnings, LocalFolder = WorkFolder.RunDirectory(space.Store, runFolder) };
         run.Errors.AddRange(preErrors);
-        await RunPipelineAsync(run, () => ProduceAndCompressAsync(run, plan, today, () => restoreSkipped, ct), ct);
+        progress.Board = run.Board;
+        await RunPipelineAsync(run, () => ProduceAndCompressAsync(run, plan, today, () => restoreSkipped, progress, ct), ct);
         WorkFolder.Prune(space.Store, WorkFolder.KeepDays, DateTime.Today, log.Write);
 
         if (plan.Count == 0 && run.Errors.Count == 0)
@@ -970,9 +1026,13 @@ public static class BackupRunner
     /// yedeği ve bir sıkıştırma çalışır; bir veritabanının hatası diğerlerini durdurmaz.
     /// </summary>
     private static async Task ProduceAndCompressAsync(ItemRun run, IReadOnlyList<(string Name, Func<Task<(string File, bool Remote)>> Produce)> plan,
-        string today, Func<bool> restoreSkipped, CancellationToken ct)
+        string today, Func<bool> restoreSkipped, ProduceProgress progress, CancellationToken ct)
     {
-        Task<(string File, bool Remote)>? Start(int i) => i < plan.Count ? Task.Run(plan[i].Produce, ct) : null;
+        Task<(string File, bool Remote)>? Start(int i) => i < plan.Count ? Task.Run(async () =>
+        {
+            try { return await plan[i].Produce(); }
+            finally { progress.Finished(); }
+        }, ct) : null;
         var next = Start(0);
         try
         {
@@ -982,8 +1042,14 @@ public static class BackupRunner
                 string? file = null;
                 try
                 {
+                    // Sıkıştırma yokken beklenen yedek ana göstergede; sıkıştırma başlayınca sıradaki yedek alt satırda görünür.
+                    progress.Front(true);
                     try { (file, _) = await next!; }
-                    finally { next = Start(i + 1); }   // hata da olsa sıradaki yedek başlar
+                    finally
+                    {
+                        progress.Front(false);
+                        next = Start(i + 1);   // hata da olsa sıradaki yedek başlar
+                    }
                     run.Warnings |= restoreSkipped();
                     await CompressItemAsync(run, new Item(name, new List<string> { file }, today, null), ct);
                 }

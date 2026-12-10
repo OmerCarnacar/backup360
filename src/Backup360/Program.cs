@@ -227,7 +227,9 @@ internal static class Program
         using var awake = KeepAwake.Begin();
         using var cts = new CancellationTokenSource();
         using var ev = new EventWaitHandle(false, EventResetMode.AutoReset, Launcher.EventName("audit", 0));
-        ThreadPool.RegisterWaitForSingleObject(ev, (_, _) => cts.Cancel(), null, -1, true);
+        // İş biterken gelen istek, kapatılmış iptal kaynağına denk gelebilir; süreç bu yüzden çökmemeli.
+        void RequestStop() { try { cts.Cancel(); } catch (ObjectDisposedException) { } }
+        ThreadPool.RegisterWaitForSingleObject(ev, (_, _) => RequestStop(), null, -1, true);
         var outcome = BackupAudit.RunAsync(deep, null, cts.Token).GetAwaiter().GetResult();
         if (outcome.Status == "corrupt") Alert("Yedek denetimi", outcome.Detail, "stored");
         return outcome.Status is "success" or "skipped" ? 0 : 1;
@@ -248,10 +250,12 @@ internal static class Program
         using var awake = KeepAwake.Begin();
         using var cts = new CancellationTokenSource();
         using var ev = new EventWaitHandle(false, EventResetMode.AutoReset, Launcher.EventName(kind, id));
-        ThreadPool.RegisterWaitForSingleObject(ev, (_, _) => cts.Cancel(), null, -1, true);
+        // İş biterken gelen istek, kapatılmış iptal kaynağına denk gelebilir; süreç bu yüzden çökmemeli.
+        void RequestStop() { try { cts.Cancel(); } catch (ObjectDisposedException) { } }
+        ThreadPool.RegisterWaitForSingleObject(ev, (_, _) => RequestStop(), null, -1, true);
         var stopFile = Launcher.StopFile(kind, id);
         TryDelete(stopFile);   // önceki çalışmadan kalmış istek bu çalışmayı durdurmasın
-        using var poll = new Timer(_ => { if (File.Exists(stopFile)) cts.Cancel(); }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+        using var poll = new Timer(_ => { if (File.Exists(stopFile)) RequestStop(); }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
         using var forced = cts.Token.Register(() => ForceStopLater(kind, id));
         try
         {
