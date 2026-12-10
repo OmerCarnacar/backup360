@@ -1,3 +1,10 @@
+## 2026.12.10.0847
+
+### Düzeltildi
+- SQL işlerinde kartta ad ve yüzde karışmaz: sıkıştırma sürerken alınan sıradaki veritabanı yedeği alt satırda, sıkıştırma ana göstergede görünür
+- Zorla durdurulan işin notu iş ayrıntısının "Adım adım" sekmesinde kendi adımı olarak görünür; önceki adımın metnine eklenmez
+- Durdur isteği iş tam biterken gelirse süreç çökmez
+
 ## 2026.12.10.0802
 
 ### Değişti
