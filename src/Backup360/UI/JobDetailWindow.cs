@@ -229,7 +229,19 @@ public sealed class JobDetailWindow : WUI.FluentWindow
             var spent = Muted(next is { } n && n > step.Time ? Fmt.Duration((long)(n - step.Time).TotalSeconds) : "");
             var text = new TextBlock { Text = step.Text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) };
             if (step.Error) text.Foreground = Fmt.Danger;
-            foreach (var (cell, col) in new (UIElement, int)[] { (time, 0), (spent, 1), (text, 2) })
+            // Her adım sağ tıkla kopyalanır; hata adımında görünür bir düğme de vardır (destek için yapıştırılır).
+            var copied = $"{_job.Name} · {item.Name} · {step.Time:dd.MM.yyyy HH:mm:ss}{Environment.NewLine}{step.Text}";
+            var copy = new MenuItem { Header = "Kopyala" };
+            copy.Click += (_, _) => Copy(copied);
+            text.ContextMenu = new ContextMenu { Items = { copy } };
+            UIElement body = text;
+            if (step.Error)
+            {
+                var button = new WUI.Button { Content = "Hatayı kopyala", Icon = new WUI.SymbolIcon(WUI.SymbolRegular.Copy24), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 2, 0, 8), HorizontalAlignment = HorizontalAlignment.Left };
+                button.Click += (_, _) => button.Content = Copy(copied) ? "Kopyalandı" : "Kopyalanamadı";
+                body = new StackPanel { Children = { text, button } };
+            }
+            foreach (var (cell, col) in new (UIElement, int)[] { (time, 0), (spent, 1), (body, 2) })
             {
                 Grid.SetRow(cell, i);
                 Grid.SetColumn(cell, col);
@@ -246,6 +258,13 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         expander.Collapsed += (_, _) => _open.Remove(item.Name);
         if (expander.IsExpanded) _open.Add(item.Name);
         return expander;
+    }
+
+    /// <summary>Pano başka bir program tarafından tutuluyorsa hata verir; pencere bu yüzden kapanmamalı.</summary>
+    private static bool Copy(string text)
+    {
+        try { Clipboard.SetDataObject(text, true); return true; }
+        catch (System.Runtime.InteropServices.ExternalException) { return false; }
     }
 
     private static TextBlock Muted(string text)

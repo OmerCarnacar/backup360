@@ -147,6 +147,15 @@ public class ScreenTests
             });
             Db.RecordBackup("gdrive", "Backup360", "Muhasebe_20261209-020002.7z", job.Id, job.Name, 851_000_000, "abc");
             Shot(new JobDetailWindow(job), "is-ayrinti.png", null, 1500);
+            // Hata adımında kopyalama düğmesi bulunur; her adım sağ tıkla kopyalanır.
+            File.AppendAllLines(RunLog.RunFile(detailRun), new[] { $"{DateTime.Now:yyyy-MM-dd} 02:10:03  [Satis.7z] HATA: Hedefe yazılamadı" });
+            var failing = new JobDetailWindow(job) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000, Top = -6000, ShowInTaskbar = false };
+            failing.Show();
+            Pump(1500);
+            var visuals = Tree(failing).ToList();
+            Assert.Contains(visuals.OfType<WUI.Button>(), x => x.Content as string == "Hatayı kopyala");
+            Assert.Contains(visuals.OfType<TextBlock>(), x => x.Text.Contains("Hedefe yazılamadı") && x.ContextMenu != null);
+            failing.Close();
             Db.FinishRun(detailRun, "success", "2 öğe", 851_000_000);
         }
         {
