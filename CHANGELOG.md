@@ -1,3 +1,9 @@
+## 2026.12.10.0802
+
+### Değişti
+- SQL Server işlerinde veritabanları büyükten küçüğe yedeklenir: en büyük yedeğin uzun süren gönderimi işin başında başlar ve diğerleri sıkıştırılırken arka planda sürer; işin sonuna saatler eklemez. Sıra günlüğe yazılır
+- Bir veritabanının yedeği sıkıştırılırken sıradaki veritabanının SQL yedeği alınır; SQL Server ile 7-Zip birbirini beklemez. Aynı anda en çok bir SQL yedeği ve bir sıkıştırma çalışır; geçici klasörde aynı anda iki yedek dosyası bulunabilir
+
 ## 2026.12.09.0836
 
 ### Eklendi
