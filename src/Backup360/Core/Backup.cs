@@ -768,6 +768,13 @@ public static class BackupRunner
             {
                 var all = await MsSql.ListAsync(job, ct);
                 var chosen = MsSql.Select(job, all).ToList();
+                try
+                {
+                    var sizes = await MsSql.DataSizesAsync(job, ct);
+                    chosen = MsSql.LargestFirst(chosen, sizes);
+                    if (chosen.Count > 1) log.Write($"  Sıra büyükten küçüğe: {string.Join(", ", chosen.Take(3).Select(d => $"{d.Name} ({sizes.GetValueOrDefault(d.Name) / 1073741824.0:0.#} GB)"))}{(chosen.Count > 3 ? " ..." : "")}");
+                }
+                catch (Microsoft.Data.SqlClient.SqlException e) { log.Write("  not: veritabanı boyutları okunamadı, ad sırasıyla yedekleniyor: " + e.Message); }
                 if (!job.DbAll)
                     foreach (var missing in job.DbNames.Where(n => !all.Any(d => string.Equals(d.Name, n, StringComparison.OrdinalIgnoreCase))))
                         preErrors.Add($"{missing}: veritabanı sunucuda bulunamadı");
@@ -946,29 +953,7 @@ public static class BackupRunner
 
         var run = new ItemRun(job, work, baseFolder, stamp, password, log, plan.Count * job.Formats.Count) { Warnings = warnings, LocalFolder = WorkFolder.RunDirectory(space.Store, runFolder) };
         run.Errors.AddRange(preErrors);
-        await RunPipelineAsync(run, async () =>
-        {
-            foreach (var (name, produce) in plan)
-            {
-                string? file = null;
-                try
-                {
-                    (file, _) = await produce();
-                    run.Warnings |= restoreSkipped;
-                    await CompressItemAsync(run, new Item(name, new List<string> { file }, today, null), ct);
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException or Microsoft.Data.SqlClient.SqlException or Microsoft.Data.Sqlite.SqliteException)
-                {
-                    log.Write($"[{name}] HATA: {e.Message}");
-                    run.Fail(name, e.Message, e is BackupCorruptException);
-                }
-                finally
-                {
-                    if (file != null) TryDelete(file);
-                }
-            }
-        }, ct);
+        await RunPipelineAsync(run, () => ProduceAndCompressAsync(run, plan, today, () => restoreSkipped, ct), ct);
         WorkFolder.Prune(space.Store, WorkFolder.KeepDays, DateTime.Today, log.Write);
 
         if (plan.Count == 0 && run.Errors.Count == 0)
@@ -977,6 +962,50 @@ public static class BackupRunner
             return new Outcome(run.Warnings ? "warning" : "success", "Yedeklenecek veritabanı yok", 0);
         }
         return Finish(run, $"{plan.Count} veritabanı, {job.Formats.Count} format, {job.Targets.Count} hedef");
+    }
+
+    /// <summary>
+    /// Veritabanı yedeklerini alıp sıkıştırır. Bir yedek sıkıştırılırken sıradaki veritabanının SQL yedeği alınır:
+    /// SQL Server diske yazarken 7-Zip işlemciyi kullanır, ikisi birbirini beklemez. Aynı anda en çok bir SQL
+    /// yedeği ve bir sıkıştırma çalışır; bir veritabanının hatası diğerlerini durdurmaz.
+    /// </summary>
+    private static async Task ProduceAndCompressAsync(ItemRun run, IReadOnlyList<(string Name, Func<Task<(string File, bool Remote)>> Produce)> plan,
+        string today, Func<bool> restoreSkipped, CancellationToken ct)
+    {
+        Task<(string File, bool Remote)>? Start(int i) => i < plan.Count ? Task.Run(plan[i].Produce, ct) : null;
+        var next = Start(0);
+        try
+        {
+            for (var i = 0; i < plan.Count; i++)
+            {
+                var name = plan[i].Name;
+                string? file = null;
+                try
+                {
+                    try { (file, _) = await next!; }
+                    finally { next = Start(i + 1); }   // hata da olsa sıradaki yedek başlar
+                    run.Warnings |= restoreSkipped();
+                    await CompressItemAsync(run, new Item(name, new List<string> { file }, today, null), ct);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException or Microsoft.Data.SqlClient.SqlException or Microsoft.Data.Sqlite.SqliteException)
+                {
+                    run.Log.Write($"[{name}] HATA: {e.Message}");
+                    run.Fail(name, e.Message, e is BackupCorruptException);
+                }
+                finally
+                {
+                    if (file != null) TryDelete(file);
+                }
+            }
+        }
+        finally
+        {
+            // İptal ya da beklenmeyen hatada yarım kalan sıradaki yedek beklenir ve dosyası silinir.
+            if (next != null)
+                try { var (left, _) = await next; TryDelete(left); }
+                catch (Exception e) when (e is not OutOfMemoryException) { }
+        }
     }
 
     private static void TryDelete(string path)

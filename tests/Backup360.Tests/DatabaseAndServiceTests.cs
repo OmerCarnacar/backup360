@@ -282,6 +282,55 @@ public class DatabaseTests
         finally { await Drop(name); }
     }
 
+    [Fact]
+    public void Largest_databases_are_backed_up_first()
+    {
+        DbInfo Db(string n) => new(n, "ONLINE", "FULL", false, null, null, null, true);
+        var sizes = new Dictionary<string, long> { ["Kucuk"] = 10, ["Buyuk"] = 900, ["Orta"] = 400 };
+        var order = MsSql.LargestFirst(new[] { Db("Kucuk"), Db("Bilinmiyor"), Db("Buyuk"), Db("Orta") }, sizes).Select(d => d.Name);
+        Assert.Equal(new[] { "Buyuk", "Orta", "Kucuk", "Bilinmiyor" }, order);
+    }
+
+    [Fact]
+    public async Task Sql_job_backs_up_largest_first_and_overlaps_next_backup_with_compression()
+    {
+        using var s = new Sandbox();
+        var bak = Directory.CreateDirectory(Path.Combine(s.Root, "bak")).FullName;
+        var files = Directory.CreateDirectory(Path.Combine(s.Root, "mdf")).FullName;
+        var tag = Guid.NewGuid().ToString("N")[..6];
+        var dbs = new[] { ($"b360_a{tag}", 16), ($"b360_b{tag}", 96), ($"b360_c{tag}", 48) };
+        foreach (var (n, mb) in dbs)
+            await Sql($"CREATE DATABASE [{n}] ON (NAME=d, FILENAME='{files}\\{n}.mdf', SIZE={mb}MB) LOG ON (NAME=l, FILENAME='{files}\\{n}.ldf')");
+        try
+        {
+            foreach (var (n, _) in dbs)
+                await Sql("CREATE TABLE t(a char(4000)); INSERT t SELECT TOP 50 'x' FROM sys.all_objects", n);
+            var job = DbJob("Sira", "mssql");
+            job.DbServer = LocalDb;
+            job.DbNames = dbs.Select(d => d.Item1).ToList();
+            job.DbBackupDir = bak;
+            Db.Save(job);
+            var sizes = await MsSql.DataSizesAsync(job, default);
+            Assert.True(sizes[dbs[1].Item1] > sizes[dbs[2].Item1] && sizes[dbs[2].Item1] > sizes[dbs[0].Item1], string.Join(", ", dbs.Select(d => $"{d.Item1}={sizes.GetValueOrDefault(d.Item1)}")));
+            var lines = new List<string>();
+            var r = await BackupRunner.RunAsync(job.Id, l => { lock (lines) lines.Add(l); }, default);
+            Assert.True(r.Status == "success", r.Detail);
+
+            List<string> snapshot;
+            lock (lines) snapshot = lines.ToList();
+            int At(string text) => snapshot.FindIndex(l => l.Contains(text));
+            var (a, b, c) = (dbs[0].Item1, dbs[1].Item1, dbs[2].Item1);
+            // Büyükten küçüğe: b (40 MB), c (20 MB), a (8 MB)
+            Assert.True(At($"[{b}] SQL Server yedeği") < At($"[{c}] SQL Server yedeği") && At($"[{c}] SQL Server yedeği") < At($"[{a}] SQL Server yedeği"), string.Join("\n", snapshot));
+            Assert.Contains(snapshot, l => l.Contains("Sıra büyükten küçüğe:") && l.Contains(b));
+            // Sıradakinin SQL yedeği, öncekinin sıkıştırması bitmeden başlar.
+            Assert.True(At($"[{c}] SQL Server yedeği") < At($"[{b}_FULL.7z] tamam."), string.Join("\n", snapshot));
+            foreach (var (n, _) in dbs) Assert.Single(Directory.GetFiles(s.Cloud1, $"{n}_FULL_*.7z", SearchOption.AllDirectories));
+            Assert.Empty(Directory.GetFiles(bak));   // ara .bak dosyaları silinir
+        }
+        finally { foreach (var (n, _) in dbs) await Drop(n); }
+    }
+
     [Theory]
     [InlineData(99.6, "LOG_BACKUP", "full", true, "is full due to 'LOG_BACKUP'")]
     [InlineData(100, "NOTHING", "diff", true, "is full (%100 dolu)")]

@@ -95,6 +95,24 @@ public static class MsSql
         return c;
     }
 
+    /// <summary>Veri dosyalarının toplam boyutu (bayt); büyük veritabanları önce yedeklensin diye.</summary>
+    public static async Task<Dictionary<string, long>> DataSizesAsync(Job j, CancellationToken ct)
+    {
+        var result = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        await using var c = await OpenAsync(j, ct);
+        await using var cmd = new SqlCommand("SELECT d.name, SUM(CAST(mf.size AS bigint)) * 8192 FROM sys.master_files mf JOIN sys.databases d ON d.database_id = mf.database_id WHERE mf.type = 0 GROUP BY d.name", c);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct)) result[r.GetString(0)] = r.GetInt64(1);
+        return result;
+    }
+
+    /// <summary>
+    /// Yedekleme sırası: büyükten küçüğe. En büyük veritabanının uzun süren gönderimi en başta başlar ve
+    /// diğerleri sıkıştırılırken arka planda sürer; sona kalıp işi saatlerce uzatmaz. Boyutu bilinmeyen sona.
+    /// </summary>
+    public static List<DbInfo> LargestFirst(IEnumerable<DbInfo> dbs, IReadOnlyDictionary<string, long> sizes) =>
+        dbs.OrderByDescending(d => sizes.TryGetValue(d.Name, out var s) ? s : -1).ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToList();
+
     /// <summary>Veritabanının işlem günlüğü: doluluk yüzdesi ve neden boşaltılamadığı (log_reuse_wait_desc).</summary>
     public sealed record LogState(double PercentUsed, string Wait);
 
