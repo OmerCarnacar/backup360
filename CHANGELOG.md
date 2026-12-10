@@ -1,3 +1,8 @@
+## 2026.12.10.0947
+
+### Düzeltildi
+- İşlem günlüğü dolu görünen ama dosyası büyüyebilen veritabanları artık atlanmaz: yedekleri alınır ve düzenli log yedeği için uyarılır. Yedek yalnızca günlük dolu ve dosya büyüyemiyorsa (büyüme kapalı, üst sınırda ya da diskte yer yok) başlatılmaz
+
 ## 2026.12.10.0933
 
 ### Eklendi
