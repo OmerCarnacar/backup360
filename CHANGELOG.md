@@ -1,3 +1,9 @@
+## 2026.12.10.0933
+
+### Eklendi
+- İş ayrıntısında hata veren adımın altında "Hatayı kopyala" düğmesi: iş adı, öğe, saat ve hata metninin tamamı panoya kopyalanır
+- İş ayrıntısındaki her adım sağ tıklayıp "Kopyala" ile kopyalanabilir
+
 ## 2026.12.10.0847
 
 ### Düzeltildi
