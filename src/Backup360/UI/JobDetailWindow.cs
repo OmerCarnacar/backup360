@@ -102,7 +102,28 @@ public sealed class JobDetailWindow : WUI.FluentWindow
             {
                 if (asked || !ReferenceEquals(e.OriginalSource, tabs) || !ReferenceEquals(tabs.SelectedItem, sizeTab)) return;
                 asked = true;
-                try { sizes.Content = DbSizeView.Build(await MsSql.SizesAsync(job, CancellationToken.None)); }
+                try
+                {
+                    var reports = await MsSql.ReportAsync(job, CancellationToken.None);
+                    // Karta tıklanınca o veritabanının ayrıntısı açılır; geri dönünce genel görünüm yeniden çizilir.
+                    // Aynı sunucuda zamanlanmış bir log yedeği işi varsa yenisi önerilmez.
+                    var hasLogJob = Db.Jobs().Any(x => x.Mode == "database" && x.DbEngine == "mssql" && x.DbType == "log" && x.Schedule.Type != "none"
+                        && string.Equals(x.DbServer.Trim(), job.DbServer.Trim(), StringComparison.OrdinalIgnoreCase));
+                    async void CreateLogJob()
+                    {
+                        if (DbHealth.LogJobFor(job, reports) is not { } logJob) return;
+                        var editor = new JobEditorWindow(logJob, await Cloud.ListTargetsAsync(), JobsPageBase.SectionOf(logJob)) { Owner = this };
+                        if (editor.ShowDialog() != true) return;   // kullanıcı ayarları görür, Kaydet derse iş kurulur
+                        Db.Save(logJob);
+                        await TaskPlanner.ApplyAsync(logJob);
+                        hasLogJob = true;
+                        Overview();
+                        await Ui.Info($"\"{logJob.Name}\" işi kuruldu; {logJob.Schedule.Describe()} çalışacak. İlk log yedeği büyük olabilir; sonrakiler küçülür. Log dosyaları boşaldıktan sonra şişmiş olanları veritabanı ayrıntısındaki komutla bir kez küçültebilirsiniz.", "Log yedeği işi");
+                    }
+                    void Overview() { sizes.Content = DbSizeView.Build(reports, true, Open, hasLogJob ? null : CreateLogJob); sizes.ScrollToTop(); }
+                    void Open(DbReport report) { sizes.Content = DbSizeView.Detail(report, true, Overview); sizes.ScrollToTop(); }
+                    Overview();
+                }
                 catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or System.IO.IOException)
                 {
                     sizes.Content = new TextBlock { Text = "Veritabanı boyutları okunamadı: " + ex.Message, TextWrapping = TextWrapping.Wrap, Foreground = Fmt.Danger };

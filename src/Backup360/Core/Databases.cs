@@ -164,6 +164,84 @@ public static class MsSql
             .OrderByDescending(d => d.DataBytes + d.LogBytes).ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
+    private const string FilesQuery = """
+        SELECT d.name, mf.name, mf.type, CAST(mf.size AS bigint) * 8192,
+               CASE WHEN mf.max_size IN (-1, 268435456) THEN CAST(-1 AS bigint) ELSE CAST(mf.max_size AS bigint) * 8192 END,
+               CASE WHEN mf.is_percent_growth = 1 THEN CAST(0 AS bigint) ELSE CAST(mf.growth AS bigint) * 8192 END,
+               CASE WHEN mf.is_percent_growth = 1 THEN mf.growth ELSE 0 END,
+               mf.physical_name, {0}
+        FROM sys.databases d
+        JOIN sys.master_files mf ON mf.database_id = d.database_id AND mf.type IN (0, 1)
+        {1}
+        ORDER BY d.name, mf.type, mf.file_id
+        """;
+
+    private const string FactsQuery = """
+        SELECT d.name, d.state_desc, d.recovery_model_desc, d.is_auto_shrink_on, d.is_auto_close_on, d.page_verify_option_desc,
+               d.is_auto_create_stats_on, d.is_auto_update_stats_on, d.create_date,
+               CONVERT(datetime, DATABASEPROPERTYEX(d.name, 'LastGoodCheckDbTime')), {0}, {1}
+        FROM sys.databases d
+        """;
+
+    /// <summary>
+    /// İşin veritabanlarının tam görünümü: boyutlar, dosyalar (üst sınır, büyüme adımı, diskteki yer), ayarlar ve
+    /// yapılması gerekenler. Yalnızca okur. Yetki eksikse okunamayan bölüm boş kalır, denetimin kalanı çalışır.
+    /// Yedek tarihleri bağlanılan SQL Server'ın kaydından (msdb) gelir.
+    /// </summary>
+    public static async Task<List<DbReport>> ReportAsync(Job j, CancellationToken ct)
+    {
+        var sizes = await SizesAsync(j, ct);
+        var inAg = (await ListAsync(j, ct)).Where(d => d.InAg).Select(d => d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var files = new Dictionary<string, List<DbFile>>(StringComparer.OrdinalIgnoreCase);
+        var facts = new Dictionary<string, DbFacts>(StringComparer.OrdinalIgnoreCase);
+        await using (var c = await OpenAsync(j, ct))
+        {
+            async Task ReadFiles(bool volumes)
+            {
+                files.Clear();
+                var sql = string.Format(System.Globalization.CultureInfo.InvariantCulture, FilesQuery,
+                    volumes ? "vs.available_bytes" : "CAST(NULL AS bigint)", volumes ? "OUTER APPLY sys.dm_os_volume_stats(mf.database_id, mf.file_id) vs" : "");
+                await using var cmd = new SqlCommand(sql, c);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                while (await r.ReadAsync(ct))
+                {
+                    if (!files.TryGetValue(r.GetString(0), out var list)) files[r.GetString(0)] = list = new();
+                    list.Add(new DbFile(r.GetString(1), r.GetByte(2) == 1, r.GetInt64(3), r.GetInt64(4), r.GetInt64(5), r.GetInt32(6), r.GetString(7), r.IsDBNull(8) ? null : r.GetInt64(8)));
+                }
+            }
+            try { await ReadFiles(true); }
+            catch (SqlException) { try { await ReadFiles(false); } catch (SqlException) { files.Clear(); } }
+
+            async Task ReadFacts(bool history)
+            {
+                facts.Clear();
+                var sql = string.Format(System.Globalization.CultureInfo.InvariantCulture, FactsQuery,
+                    history ? "(SELECT MAX(b.backup_finish_date) FROM msdb.dbo.backupset b WHERE b.database_name = d.name AND b.type = 'D')" : "CAST(NULL AS datetime)",
+                    history ? "(SELECT MAX(b.backup_finish_date) FROM msdb.dbo.backupset b WHERE b.database_name = d.name AND b.type = 'L')" : "CAST(NULL AS datetime)");
+                await using var cmd = new SqlCommand(sql, c);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                DateTime? Date(int i) => r.IsDBNull(i) ? null : r.GetDateTime(i);
+                while (await r.ReadAsync(ct))
+                    facts[r.GetString(0)] = new DbFacts(r.GetString(0), r.GetString(1), r.GetString(2), r.GetBoolean(3), r.GetBoolean(4), r.IsDBNull(5) ? "" : r.GetString(5),
+                        r.IsDBNull(6) || r.GetBoolean(6), r.IsDBNull(7) || r.GetBoolean(7), Date(10), Date(11), Date(9), r.GetDateTime(8), history);
+            }
+            try { await ReadFacts(true); }
+            catch (SqlException) { try { await ReadFacts(false); } catch (SqlException) { facts.Clear(); } }
+        }
+        var states = new Dictionary<string, LogState>();
+        try { states = await LogStatesAsync(j, ct); }
+        catch (SqlException) { }
+
+        var now = DateTime.Now;
+        return sizes.Select(size =>
+        {
+            var list = (IReadOnlyList<DbFile>)(files.GetValueOrDefault(size.Name) ?? new());
+            var fact = facts.GetValueOrDefault(size.Name);
+            if (fact != null && inAg.Contains(size.Name)) fact = fact with { InAg = true };
+            return new DbReport(size, list, fact, DbHealth.Evaluate(fact, size, states.GetValueOrDefault(size.Name), list, now));
+        }).ToList();
+    }
+
     /// <summary>
     /// Yedekleme sırası: büyükten küçüğe. En büyük veritabanının uzun süren gönderimi en başta başlar ve
     /// diğerleri sıkıştırılırken arka planda sürer; sona kalıp işi saatlerce uzatmaz. Boyutu bilinmeyen sona.

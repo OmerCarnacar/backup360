@@ -313,6 +313,87 @@ public class DatabaseTests
     }
 
     [Fact]
+    public void Health_check_lists_what_to_do_per_database()
+    {
+        var now = new DateTime(2026, 12, 11, 9, 0, 0);
+        var gb = 1L << 30;
+        DbFacts Facts(string recovery = "FULL", DateTime? full = null, DateTime? log = null, DateTime? check = null, bool shrink = false, string verify = "CHECKSUM") =>
+            new("ERP", "ONLINE", recovery, shrink, false, verify, true, true, full, log, check, now.AddYears(-1));
+        var size = new DbSize("ERP", 38 * gb, 30 * gb, 99.8, 2 * gb);
+
+        // Sağlıklı veritabanı: bulgu yok.
+        var healthyFiles = new[] { new DbFile("ERP", false, 38 * gb, -1, 256L << 20, 0, "D:/ERP.mdf", 900 * gb), new DbFile("ERP_log", true, 4 * gb, -1, 256L << 20, 0, "L:/ERP.ldf", 100 * gb) };
+        Assert.Empty(DbHealth.Evaluate(Facts(full: now.AddHours(-8), log: now.AddMinutes(-30), check: now.AddDays(-2)), new DbSize("ERP", 38 * gb, 4 * gb, 20, 100L << 20), new MsSql.LogState(20, "NOTHING"), healthyFiles, now));
+
+        // Log dolu, büyüyemiyor, log yedeği yok, CHECKDB hiç çalışmamış, AUTO_SHRINK açık, veri dosyası sınırda.
+        var files = new[] { new DbFile("ERP", false, 38 * gb, 40 * gb, 256L << 20, 0, "D:/ERP.mdf", 900 * gb), new DbFile("ERP_log", true, 30 * gb, 30 * gb, 0, 0, "L:/ERP.ldf", 100 * gb) };
+        var found = DbHealth.Evaluate(Facts(full: now.AddHours(-8), check: new DateTime(1900, 1, 1), shrink: true, verify: "NONE"), size, new MsSql.LogState(99.8, "LOG_BACKUP", false), files, now);
+        string All() => string.Join("\n", found.Select(f => $"{f.Priority} {f.Title} | {f.Command}"));
+        Assert.Contains(found, f => f.Priority == DbHealth.High && f.Title.Contains("Log dosyası dolu ve büyüyemiyor") && f.Command == "BACKUP LOG [ERP] TO DISK = N'ERP_LOG.trn' WITH COMPRESSION, CHECKSUM;");
+        Assert.Single(found, f => f.NeedsLogBackup);   // aynı veritabanına tek log uyarısı
+        Assert.Contains(DbHealth.Evaluate(Facts(full: now.AddHours(-8), check: now), size with { LogBytes = gb, LogUsedPercent = 30 }, new MsSql.LogState(30, "LOG_BACKUP"), healthyFiles, now),
+            f => f.NeedsLogBackup && f.Title.Contains("log yedeği alınmıyor (son: hiç)") && f.Fix.Contains("SIMPLE yapmak"));
+        Assert.Contains(found, f => f.Priority == DbHealth.High && f.Title.Contains("\"ERP\" üst sınırına dayandı"));
+        Assert.Contains(found, f => f.Priority == DbHealth.High && f.Title.Contains("yaklaşık 1 gün sonra biter"));   // 2 GB kaldı, günde 2 GB
+        Assert.Contains(found, f => f.Priority == DbHealth.Medium && f.Title.Contains("CHECKDB hiç çalıştırılmamış"));
+        Assert.Contains(found, f => f.Title.Contains("AUTO_SHRINK") && f.Command == "ALTER DATABASE [ERP] SET AUTO_SHRINK OFF;");
+        Assert.Contains(found, f => f.Title.Contains("Sayfa doğrulama NONE"));
+        Assert.Contains(found, f => f.Title.Contains("\"ERP_log\" büyüyemez"));
+        Assert.True(found.Select(f => f.Priority).SequenceEqual(found.Select(f => f.Priority).Order()), All());
+
+        // SIMPLE modda log yedeği istenmez; yedek geçmişi okunamadıysa yedek bulgusu üretilmez.
+        Assert.DoesNotContain(DbHealth.Evaluate(Facts("SIMPLE", full: now.AddHours(-8), check: now), size with { LogBytes = gb }, null, healthyFiles, now), f => f.Title.Contains("log yedeği"));
+        Assert.DoesNotContain(DbHealth.Evaluate(Facts() with { BackupHistoryKnown = false }, size with { LogBytes = gb }, null, healthyFiles, now), f => f.Title.Contains("yedek"));
+        // Always On: SIMPLE önerilmez; log yedeği başka replikada alınıyor olabilir, yalnızca log gerçekten bekliyorsa bildirilir.
+        var ag = Facts(full: now.AddHours(-8), check: now) with { InAg = true };
+        Assert.DoesNotContain(DbHealth.Evaluate(ag, size with { LogBytes = gb, LogUsedPercent = 10 }, new MsSql.LogState(10, "NOTHING"), healthyFiles, now), f => f.NeedsLogBackup);
+        var waiting = Assert.Single(DbHealth.Evaluate(ag, size with { LogBytes = gb, LogUsedPercent = 40 }, new MsSql.LogState(40, "LOG_BACKUP"), healthyFiles, now), f => f.NeedsLogBackup);
+        Assert.Contains("SIMPLE moda alınamaz", waiting.Fix);
+        Assert.Contains(DbHealth.Evaluate(ag, size, new MsSql.LogState(95, "AVAILABILITY_REPLICA"), healthyFiles, now), f => f.Fix.Contains("ikincil replikası geride"));
+        // Şişmiş log dosyası için küçültme komutu; AG'de birincilde çalıştırılır.
+        Assert.Contains(DbHealth.Evaluate(ag, size with { LogBytes = 50 * gb }, new MsSql.LogState(10, "NOTHING"), files, now), f => f.Command == "USE [ERP]; DBCC SHRINKFILE (N'ERP_log', 4096);" && f.Fix.Contains("birincil replikada"));
+
+        // Çözüm işi: yalnızca log yedeği bekleyen veritabanları, saatlik, COPY_ONLY kapalı.
+        var parent = new Job { Id = 5, Name = "Gece", Mode = "database", DbEngine = "mssql", DbServer = "srv", DbAll = true, DbType = "full", DbCopyOnly = true, DbRestoreTest = true, Keep = 3, Targets = new() { "gdrive" } };
+        var reports = new List<DbReport> { new(size, files, Facts(), found), new(new DbSize("Temiz", gb, gb / 8, 5, 0), healthyFiles, null, new List<DbFinding>()) };
+        var logJob = DbHealth.LogJobFor(parent, reports)!;
+        Assert.Equal((0L, "Gece Log", "log", false, false, false), (logJob.Id, logJob.Name, logJob.DbType, logJob.DbAll, logJob.DbCopyOnly, logJob.DbRestoreTest));
+        Assert.Equal(new[] { "ERP" }, logJob.DbNames);
+        Assert.Equal(("minutes", 15, 0, 7), (logJob.Schedule.Type, logJob.Schedule.Interval, logJob.Keep, logJob.KeepDays));
+        Assert.Equal(("full", true), (parent.DbType, parent.DbAll));   // ana iş değişmez
+        Assert.Null(DbHealth.LogJobFor(parent, reports.Skip(1).ToList()));
+        // Eski tam yedek.
+        Assert.Contains(DbHealth.Evaluate(Facts("SIMPLE", full: now.AddDays(-9), check: now), size with { LogBytes = gb }, null, healthyFiles, now), f => f.Title == "Son tam yedek: 9 gün önce");
+    }
+
+    [Fact]
+    public async Task Database_report_reads_files_settings_and_findings()
+    {
+        using var s = new Sandbox();
+        var files = Directory.CreateDirectory(Path.Combine(s.Root, "mdf")).FullName;
+        var name = "b360_" + Guid.NewGuid().ToString("N")[..8];
+        await Sql($"CREATE DATABASE [{name}] ON (NAME=d, FILENAME='{files}\\{name}.mdf', SIZE=24MB, MAXSIZE=64MB, FILEGROWTH=8MB) LOG ON (NAME=l, FILENAME='{files}\\{name}.ldf', SIZE=8MB, FILEGROWTH=10%)");
+        try
+        {
+            await Sql($"ALTER DATABASE [{name}] SET AUTO_SHRINK ON");
+            var job = DbJob("Rapor", "mssql");
+            job.DbServer = LocalDb;
+            job.DbNames = new() { name };
+            var report = Assert.Single(await MsSql.ReportAsync(job, default));
+            var data = Assert.Single(report.Files, f => !f.IsLog);
+            Assert.Equal((64L << 20, 8L << 20, 0), (data.Max, data.GrowthBytes, data.GrowthPercent));
+            Assert.True(data.VolumeFree > 0, data.ToString());
+            var log = Assert.Single(report.Files, f => f.IsLog);
+            Assert.Equal(10, log.GrowthPercent);
+            Assert.NotNull(report.Facts);
+            Assert.True(report.Facts!.AutoShrink);
+            Assert.Contains(report.Findings, f => f.Title.Contains("AUTO_SHRINK"));
+            Assert.Contains(report.Findings, f => f.Title.Contains("yüzdeyle büyüyor (%10)"));
+        }
+        finally { await Drop(name); }
+    }
+
+    [Fact]
     public void Largest_databases_are_backed_up_first()
     {
         DbInfo Db(string n) => new(n, "ONLINE", "FULL", false, null, null, null, true);

@@ -150,18 +150,28 @@ public class ScreenTests
             {
                 // Veritabanı boyutları: veri ve log silindirleri, günlük büyüme.
                 var gb = 1L << 30;
-                var sample = new List<DbSize>
+                var now = DateTime.Now;
+                DbReport Report(DbSize size, double percent, string wait, bool canGrow, DbFacts facts, params DbFile[] files) =>
+                    new(size, files, facts, DbHealth.Evaluate(facts, size, new MsSql.LogState(percent, wait, canGrow), files, now));
+                DbFacts Facts(string name, string recovery, DateTime? full, DateTime? log, DateTime? check, bool shrink = false) =>
+                    new(name, "ONLINE", recovery, shrink, false, "CHECKSUM", true, true, full, log, check, now.AddYears(-2));
+                DbFile Data(string db, long size, long max = -1, long free = 400L << 30) => new(db, false, size, max, 256L << 20, 0, $"D:/Data/{db}.mdf", free);
+                DbFile Log(string db, long size, long max = -1, long growth = 256L << 20, int percent = 0) => new(db + "_log", true, size, max, growth, percent, $"L:/Log/{db}_log.ldf", 120L << 30);
+                var sample = new List<DbReport>
                 {
-                    new("Muhasebe", 64 * gb, 18 * gb, 41, 850L << 20),
-                    new("ERP", 38 * gb, 30 * gb, 99.8, 420L << 20),
-                    new("Satis", 12 * gb, 2 * gb, 12, 96L << 20),
-                    new("Arsiv", 6 * gb, gb / 2, 3, -(20L << 20)),
-                    new("Portal", gb, gb / 4, 55, null),
-                    new("Test", gb / 8, gb / 16, 8, 0),
+                    Report(new("Muhasebe", 64 * gb, 18 * gb, 41, 850L << 20), 41, "NOTHING", true, Facts("Muhasebe", "FULL", now.AddHours(-7), now.AddMinutes(-40), now.AddDays(-3)), Data("Muhasebe", 64 * gb), Log("Muhasebe", 18 * gb)),
+                    Report(new("ERP", 38 * gb, 30 * gb, 99.8, 420L << 20), 99.8, "LOG_BACKUP", false, Facts("ERP", "FULL", now.AddHours(-7), null, new DateTime(1900, 1, 1), true), Data("ERP", 38 * gb, 40 * gb), Log("ERP", 30 * gb, 30 * gb, 0, 0)),
+                    Report(new("Satis", 12 * gb, 2 * gb, 12, 96L << 20), 12, "NOTHING", true, Facts("Satis", "SIMPLE", now.AddHours(-7), null, now.AddDays(-2)), Data("Satis", 12 * gb), Log("Satis", 2 * gb, -1, 0, 10)),
+                    Report(new("Arsiv", 6 * gb, gb / 2, 3, -(20L << 20)), 3, "NOTHING", true, Facts("Arsiv", "SIMPLE", now.AddHours(-7), null, now.AddDays(-2)), Data("Arsiv", 6 * gb), Log("Arsiv", gb / 2)),
+                    Report(new("Portal", gb, gb / 4, 55, null), 55, "NOTHING", true, Facts("Portal", "SIMPLE", now.AddHours(-7), null, now.AddDays(-2)), Data("Portal", gb), Log("Portal", gb / 4)),
                 };
-                var view = new WUI.FluentWindow { Width = 1040, Height = 560, Content = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Build(sample, animate: false) } };
+                DbReport? opened = null;
+                var view = new WUI.FluentWindow { Width = 1040, Height = 760, Content = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Build(sample, animate: false, r => opened = r, () => { }) } };
                 Shot(view, "veritabani-boyut.png", null, 900);
+                var detail = new WUI.FluentWindow { Width = 1040, Height = 760, Content = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Detail(sample[1], animate: false, () => { }) } };
+                Shot(detail, "veritabani-ayrinti.png", null, 900);
                 Assert.Equal("+850 MB", DbSizeView.Signed(850L << 20));
+                Assert.Equal("99,8", DbSizeView.Percent(99.8));
                 Assert.StartsWith("−", DbSizeView.Signed(-5));
             }
             // Hata adımında kopyalama düğmesi bulunur; her adım sağ tıkla kopyalanır.
