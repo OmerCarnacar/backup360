@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backup360 — Windows için ücretsiz dosya ve veritabanı yedekleme</title>
+<meta name="description" content="Dosya, klasör ve veritabanlarını (SQL Server, Always On, MySQL, PostgreSQL, Firebird, SQLite) sıkıştırıp buluta veya yerel diske yedekleyen ücretsiz Windows uygulaması.">
+<meta property="og:title" content="Backup360 — ücretsiz Windows yedekleme">
+<meta property="og:description" content="Dosya, klasör ve veritabanı yedekleri: sıkıştırır, doğrular, buluta veya yerel diske gönderir.">
+<meta property="og:image" content="https://omercarnacar.github.io/backup360/img/pano-genel.png">
+<meta property="og:type" content="website">
+<link rel="icon" href="logo.png">
+<style>
+  :root {
+    --bg: #ffffff; --soft: #f5f6fa; --line: #e3e5ee; --text: #171a26; --muted: #5a6072;
+    --accent: #4f46e5; --accent-ink: #ffffff; --accent-soft: #eef0ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #10121a; --soft: #181b26; --line: #2a2e3d; --text: #eceef5; --muted: #a2a8ba;
+      --accent: #8b85ff; --accent-ink: #10121a; --accent-soft: #20223a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+  a { color: var(--accent); }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+  header { border-bottom: 1px solid var(--line); }
+  nav { display: flex; align-items: center; gap: 20px; height: 60px; }
+  nav .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 17px; color: var(--text); text-decoration: none; margin-right: auto; }
+  nav .brand img { width: 30px; height: 30px; }
+  nav a.link { color: var(--muted); text-decoration: none; font-size: 15px; }
+  nav a.link:hover { color: var(--text); }
+  .hero { padding: 72px 0 40px; text-align: center; }
+  .hero img.logo { width: 96px; height: 96px; }
+  h1 { font-size: clamp(30px, 5vw, 46px); line-height: 1.15; margin: 20px auto 14px; max-width: 800px; letter-spacing: -0.02em; text-wrap: balance; }
+  .hero p.lead { font-size: 19px; color: var(--muted); max-width: 720px; margin: 0 auto 28px; text-wrap: pretty; }
+  .actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn { display: inline-block; padding: 12px 22px; border-radius: 10px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); color: var(--text); background: var(--bg); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .btn:hover { filter: brightness(1.06); }
+  .meta { margin-top: 16px; font-size: 14px; color: var(--muted); }
+  .shot { margin: 44px auto 0; max-width: 980px; }
+  .shot img, .gallery img { width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 12px; }
+  section { padding: 64px 0; }
+  section.alt { background: var(--soft); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  h2 { font-size: 28px; margin: 0 0 8px; letter-spacing: -0.01em; }
+  p.sub { color: var(--muted); margin: 0 0 32px; max-width: 720px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
+  .card { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .card h3 { margin: 0 0 6px; font-size: 17px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chips span { background: var(--accent-soft); color: var(--text); border-radius: 999px; padding: 5px 13px; font-size: 14px; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 32px; }
+  .cols h3 { margin: 0 0 10px; font-size: 16px; color: var(--muted); font-weight: 600; }
+  .gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  .gallery figure { margin: 0; }
+  .gallery figcaption { font-size: 14px; color: var(--muted); margin-top: 8px; }
+  ol.steps { margin: 0; padding-left: 22px; max-width: 760px; }
+  ol.steps li { margin-bottom: 10px; }
+  footer { padding: 32px 0 48px; color: var(--muted); font-size: 14px; }
+  footer .wrap { display: flex; gap: 18px; flex-wrap: wrap; }
+  footer a { color: var(--muted); }
+  footer span { margin-right: auto; }
+</style>
+</head>
+<body>
+
+<header>
+  <nav class="wrap">
+    <a class="brand" href="#"><img src="logo.png" alt="">Backup360</a>
+    <a class="link" href="#ozellikler">Özellikler</a>
+    <a class="link" href="#ekranlar">Ekranlar</a>
+    <a class="link" href="#kurulum">Kurulum</a>
+    <a class="link" href="https://github.com/OmerCarnacar/backup360">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <div class="hero wrap">
+    <img class="logo" src="logo.png" alt="Backup360 logosu">
+    <h1>Dosyalarınızı ve veritabanlarınızı yedekleyen ücretsiz Windows uygulaması</h1>
+    <p class="lead">Backup360 klasörleri ve veritabanlarını sıkıştırır, her yedeği doğrular ve buluta ya da yerel diske gönderir. Zamanlanmış çalışır; sorun olursa nedenini ve çözümünü söyler.</p>
+    <div class="actions">
+      <a class="btn primary" href="https://github.com/OmerCarnacar/backup360/releases/latest">Son sürümü indir</a>
+      <a class="btn" href="https://github.com/OmerCarnacar/backup360">Kaynak kodu</a>
+    </div>
+    <div class="meta">Windows 10 / 11 (64 bit) · Yönetici izni gerekmez · Lisans anahtarı ve boyut sınırı yok</div>
+    <div class="shot"><img src="img/pano-genel.png" alt="Backup360 panosu: aktarım grafiği, iş durumları ve zamanlama"></div>
+  </div>
+
+  <section class="alt" id="ozellikler">
+    <div class="wrap">
+      <h2>Neler yapar</h2>
+      <p class="sub">Küçük bir ofisin klasör yedeğinden Always On kümesindeki SQL Server'a kadar aynı uygulama.</p>
+      <div class="grid">
+        <div class="card"><h3>Veritabanı yedeği</h3><p>SQL Server (tam, fark, log), MySQL/MariaDB, PostgreSQL, Firebird ve SQLite. Büyük veritabanları önce alınır; biri sıkıştırılırken sıradakinin yedeği başlar.</p></div>
+        <div class="card"><h3>Always On desteği</h3><p>Yedek tercih edilen replikadan alınır. İkincil replikada COPY_ONLY ve eşitleme kuralları kendiliğinden uygulanır.</p></div>
+        <div class="card"><h3>Her yedek sınanır</h3><p>SQL Server yedeği CHECKSUM ve RESTORE VERIFYONLY ile, arşiv gönderilmeden önce test edilerek doğrulanır. İsterseniz geçici veritabanına geri yüklenip DBCC CHECKDB çalıştırılır.</p></div>
+        <div class="card"><h3>Fidye yazılımı koruması</h3><p>Kaynakta şifrelenme belirtisi ya da toplu değişim görülürse yedek durur; sağlam yedeklere dokunulmaz, e-posta ve ekran uyarısı verilir.</p></div>
+        <div class="card"><h3>Yalnızca değişenler</h3><p>Fark yedeğiyle yalnızca değişen dosyalar gönderilir; belirlediğiniz aralıkta yeniden tam yedek alınır. Geri yükleme ikisini kendisi birleştirir.</p></div>
+        <div class="card"><h3>Saklama ve disk denetimi</h3><p>Son N yedeği ya da N günü saklar. Hedef diskin ne zaman dolacağını tahmin eder; isterseniz yer kalmadığında en eski yedekleri siler, en yenisini hep korur.</p></div>
+        <div class="card"><h3>Adım adım izleme</h3><p>Her işin her adımı saatiyle ve süresiyle görünür: yedek, doğrulama, sıkıştırma, gönderim. Hata varsa altında çözümü yazar.</p></div>
+        <div class="card"><h3>Zamanlama</h3><p>Dakika, saat, gün ya da hafta bazlı. Uygulama kapalıyken de çalışır; bilgisayar kapalıyken kaçan yedek açılınca alınır.</p></div>
+        <div class="card"><h3>Yedek sağlığı</h3><p>Hedefteki yedeklerin parmak izi düzenli denetlenir. Eksilen ya da bozulan dosya bildirilir; yedek gecikirse uyarılırsınız.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap cols">
+      <div>
+        <h3>Hedefler</h3>
+        <div class="chips"><span>Google Drive</span><span>OneDrive</span><span>Dropbox</span><span>S3</span><span>SFTP</span><span>FTP</span><span>WebDAV</span><span>SMB</span><span>Yerel disk</span><span>USB</span><span>Ağ klasörü</span></div>
+        <p class="sub" style="margin-top:14px">Her hedefe kendi API'siyle doğrudan bağlanılır; araya başka bir hizmet girmez.</p>
+      </div>
+      <div>
+        <h3>Arşiv formatları</h3>
+        <div class="chips"><span>7z</span><span>zip</span><span>rar</span><span>tar</span><span>tar.gz</span><span>tar.bz2</span><span>tar.xz</span><span>tar.zst</span><span>wim</span></div>
+        <p class="sub" style="margin-top:14px">7z, zip ve rar arşivleri parolayla şifrelenebilir. Aynı işte birden çok format seçilebilir.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt" id="ekranlar">
+    <div class="wrap">
+      <h2>Ekranlar</h2>
+      <p class="sub">Arayüz Türkçedir; açık ve koyu tema desteklenir.</p>
+      <div class="gallery">
+        <figure><img loading="lazy" src="img/isler.png" alt="Canlı ilerlemeli iş kartları"><figcaption>İş kartları: canlı ilerleme, kalan süre ve son yedekler</figcaption></figure>
+        <figure><img loading="lazy" src="img/is-ayrinti.png" alt="İş ayrıntısı penceresi"><figcaption>İş ayrıntısı: her öğe adım adım, süreleriyle</figcaption></figure>
+        <figure><img loading="lazy" src="img/sql-yedek.png" alt="SQL yedekleme sayfası"><figcaption>SQL yedekleme işleri</figcaption></figure>
+        <figure><img loading="lazy" src="img/sorunlar.png" alt="Sorunlar sayfası"><figcaption>Sorunlar: ne oldu ve ne yapmalı</figcaption></figure>
+        <figure><img loading="lazy" src="img/hedefler.png" alt="Hedefler sayfası"><figcaption>Hedefler ve bağlantı testi</figcaption></figure>
+        <figure><img loading="lazy" src="img/saglik.png" alt="Yedek Sağlığı sayfası"><figcaption>Yedek sağlığı denetimi</figcaption></figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="kurulum">
+    <div class="wrap">
+      <h2>Kurulum</h2>
+      <p class="sub">Python, .NET ya da başka bir program kurmanız gerekmez.</p>
+      <ol class="steps">
+        <li><a href="https://github.com/OmerCarnacar/backup360/releases/latest">Son sürüm sayfasından</a> <code>Backup360-Setup-….exe</code> dosyasını indirip çalıştırın. Kurulum istemiyorsanız <code>Backup360-Portable-….zip</code> dosyasını açıp <code>Backup360.exe</code> dosyasını çalıştırın.</li>
+        <li>Açılışta hesabınızı oluşturun.</li>
+        <li><strong>Hedefler</strong> sayfasından yedeğin gideceği yeri tanımlayın. Google Drive, OneDrive ve Dropbox için kendi uygulama kimliğiniz gerekir; adımlar ekranda anlatılır.</li>
+        <li><strong>Yeni iş</strong> ile kaynakları, zamanlamayı ve saklama kuralını seçin.</li>
+      </ol>
+      <p class="sub" style="margin-top:24px">Sürümler arasındaki değişiklikler için <a href="https://github.com/OmerCarnacar/backup360/blob/main/CHANGELOG.md">değişiklik günlüğüne</a> bakın.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>© 2026 Ömer ÇARNAÇAR · Ücretsiz kullanım lisansı (satılamaz)</span>
+    <a href="https://github.com/OmerCarnacar/backup360/blob/main/LICENSE">Lisans</a>
+    <a href="https://github.com/OmerCarnacar/backup360/blob/main/PRIVACY.md">Gizlilik</a>
+    <a href="https://github.com/OmerCarnacar/backup360/issues">Sorun bildir</a>
+  </div>
+</footer>
+
+</body>
+</html>
