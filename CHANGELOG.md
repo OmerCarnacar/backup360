@@ -1,3 +1,10 @@
+## 2026.12.11.0810
+
+### Eklendi
+- İş seçeneği "Hedef diskte yer kalmazsa en eski yedekleri sırayla sil" (varsayılan kapalı; yerel disk ve ağ sürücüsü hedeflerinde): yeni yedek sığana kadar işin en eski yedekleri silinir. Her veritabanının ya da klasörün en yeni yedeği hiçbir zaman silinmez
+- İş ayrıntısında hata veren adımın altında çözüm yazar ve "Hatayı kopyala" ile kopyalanan metne eklenir; işlem günlüğü dolu hatasında çalıştırılacak BACKUP LOG komutu hazır gelir
+- İş ayrıntısında yerel hedef diskin boş alanı, günde yazılan ortalama miktar ve bu hızla kaç gün sonra dolacağı gösterilir; bir sonraki yedeğe yer yetmiyorsa kırmızı uyarır
+
 ## 2026.12.10.0947
 
 ### Düzeltildi
