@@ -1,3 +1,11 @@
+## 2026.12.11.1113
+
+### Eklendi
+- Ana panoda Always On kartı: aktif (birincil) ve pasif (ikincil) düğümler arasında veri akış yönünde kayan çizgili şema; her bağlantıda senkron ya da asenkron kip, eşitleme durumu ve gecikme; veritabanı başına eşitleme etiketi; en önemli sorunlar
+- Ana panoda veritabanları kartı: toplam veri, log ve günlük büyüme ile dikkat isteyen veritabanları. İki kart da pano açıkken dakikada bir yenilenir ve sunucudan yalnızca okur
+- Ana panoda iş çizelgesi: bugünün zaman çizgisinde her işin ne zaman çalıştığı, ne kadar sürdüğü, nasıl bittiği ve sıradaki başlangıcı
+- İş ayrıntısı penceresi "Pano" sekmesiyle açılır: son durum, son başarılı yedek, başarı oranı, ortalama süre ve boyut, son 14 günde gönderilen veri ve son 20 çalışmanın süre grafikleri. İş çalışıyorsa pencere "Adım adım" ile açılır
+
 ## 2026.12.11.0936
 
 ### Eklendi
