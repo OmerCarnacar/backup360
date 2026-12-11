@@ -1,3 +1,11 @@
+## 2026.12.11.0936
+
+### Eklendi
+- "Veritabanları" sekmesinde sağlık denetimi: log dolu ya da büyüyemiyor, log ve tam yedek eksikliği, DBCC CHECKDB, AUTO_SHRINK ve AUTO_CLOSE, sayfa doğrulama, dosya büyümesi ve üst sınırı, büyüme alanının kaç günde biteceği. Her bulgu ne yapılacağını yazar ve hazır SQL komutunu kopyalatır. Sunucuya hiçbir şey kurmaz, yalnızca okur
+- Veritabanı kartına tıklanınca ayrıntı açılır: dosyaların boyutu, üst sınırı, büyüme adımı ve diskteki boş alan; son tam yedek, log yedeği ve CHECKDB tarihleri; o veritabanının yapılacakları
+- Log dosyası log yedeği alınmadığı için büyüyen veritabanları için "Log yedeği işi oluştur" düğmesi: yalnızca etkilenen veritabanlarıyla, 15 dakikada bir çalışan hazır bir iş penceresi açar; kaydetmeden kurulmaz
+- Always On kuralları: AG veritabanında SIMPLE moda geçiş önerilmez; yedek başka replikada alınıyor olabileceği için log uyarısı yalnızca log gerçekten log yedeği bekliyorsa çıkar; ikincil replika gerideyse replikanın eşitlenmesi önerilir
+
 ## 2026.12.11.0826
 
 ### Eklendi
