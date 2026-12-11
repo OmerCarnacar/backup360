@@ -146,7 +146,8 @@ public class ScreenTests
                 $"{DateTime.Now:yyyy-MM-dd} 02:09:58  [Satis.7z] sıkıştırılıyor...",
             });
             Db.RecordBackup("gdrive", "Backup360", "Muhasebe_20261209-020002.7z", job.Id, job.Name, 851_000_000, "abc");
-            Shot(new JobDetailWindow(job), "is-ayrinti.png", null, 1500);
+            Shot(new JobDetailWindow(job, "Pano"), "is-pano.png", null, 2500);
+            Shot(new JobDetailWindow(job, "Adım adım"), "is-ayrinti.png", null, 1500);
             {
                 // Veritabanı boyutları: veri ve log silindirleri, günlük büyüme.
                 var gb = 1L << 30;
@@ -170,13 +171,69 @@ public class ScreenTests
                 Shot(view, "veritabani-boyut.png", null, 900);
                 var detail = new WUI.FluentWindow { Width = 1040, Height = 760, Content = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Detail(sample[1], animate: false, () => { }) } };
                 Shot(detail, "veritabani-ayrinti.png", null, 900);
+                // Pano kartları: Always On ve veritabanı anlık durumu.
+                var commit = now.AddSeconds(-2);
+                var snapshot = new AgSnapshot("SRV1",
+                    new() { new("AG_ANA", "SRV1", "PARTIALLY_HEALTHY") },
+                    new()
+                    {
+                        new("AG_ANA", "SRV1", "PRIMARY", "CONNECTED", "HEALTHY", "SYNCHRONOUS_COMMIT", "AUTOMATIC"),
+                        new("AG_ANA", "SRV2", "SECONDARY", "CONNECTED", "HEALTHY", "SYNCHRONOUS_COMMIT", "AUTOMATIC"),
+                        new("AG_ANA", "SRV3", "SECONDARY", "CONNECTED", "PARTIALLY_HEALTHY", "ASYNCHRONOUS_COMMIT", "MANUAL"),
+                    },
+                    new()
+                    {
+                        new("AG_ANA", "SRV1", "Muhasebe", "SYNCHRONIZED", "HEALTHY", 0, 0, commit, false, null),
+                        new("AG_ANA", "SRV1", "ERP", "SYNCHRONIZED", "HEALTHY", 0, 0, commit, false, null),
+                        new("AG_ANA", "SRV2", "Muhasebe", "SYNCHRONIZED", "HEALTHY", 0, 0, commit, false, null),
+                        new("AG_ANA", "SRV2", "ERP", "SYNCHRONIZED", "HEALTHY", 0, 0, commit, false, null),
+                        new("AG_ANA", "SRV3", "Muhasebe", "SYNCHRONIZING", "HEALTHY", 2048, 4096, commit.AddMinutes(-12), false, null),
+                        new("AG_ANA", "SRV3", "ERP", "NOT SYNCHRONIZING", "NOT_HEALTHY", 0, 0, commit.AddMinutes(-40), true, "SUSPEND_FROM_USER"),
+                    });
+                var replicaRows = ServerStatusView.ReplicaRows(snapshot, AgHealth.Evaluate(snapshot));
+                Assert.Equal(new[] { "SRV1", "SRV2", "SRV3" }, replicaRows.Select(r => r.Replica));
+                Assert.Equal("Birincil · senkron · 2/2 veritabanı eşit", replicaRows[0].Detail);
+                Assert.Equal("İkincil · senkron · 2/2 veritabanı eşit", replicaRows[1].Detail);
+                Assert.Equal("İkincil · asenkron · 1/2 veritabanı eşit · 1 askıda · gecikme 40 dk · kuyruk 6,0 MB", replicaRows[2].Detail);
+                Assert.Equal((Fmt.Success, Fmt.Danger), (replicaRows[0].Brush, replicaRows[2].Brush));
+                var links = ServerStatusView.Links(snapshot, AgHealth.Evaluate(snapshot));
+                Assert.Equal(new[] { ("SRV1", "SRV2", "senkron · eşit", true), ("SRV1", "SRV3", "asenkron · 1 veritabanında akış durdu · gecikme 40 dk", true) },
+                    links.Select(l => (l.From, l.To, l.Label, l.Flowing)));
+                Assert.Equal((Fmt.Success, Fmt.Danger), (links[0].Brush, links[1].Brush));
+                var down = snapshot with { Replicas = snapshot.Replicas.Select(r => r.Replica == "SRV2" ? r with { Connected = "DISCONNECTED" } : r).ToList() };
+                var cut = ServerStatusView.Links(down, AgHealth.Evaluate(down))[0];
+                Assert.Equal(("senkron · BAĞLI DEĞİL", false), (cut.Label, cut.Flowing));
+                Assert.Equal(new[] { ("ERP", "SRV2: eşit · SRV3: askıda, 40 dk geride"), ("Muhasebe", "SRV2: eşit · SRV3: eşitleniyor, 12 dk geride") },
+                    ServerStatusView.DatabaseStates(snapshot, "AG_ANA").Select(d => (d.Database, d.State)));
+                // İş çizelgesi: bugünün zaman çizgisi.
+                var noon = DateTime.Today.AddHours(12);
+                RunRecord Ran(long id, string status, DateTime start, DateTime? end, long bytes) => new(id, "job", 1, "x", start.ToString("yyyy-MM-dd HH:mm:ss"), end?.ToString("yyyy-MM-dd HH:mm:ss"), status, "", bytes);
+                var night = new List<RunRecord> { Ran(1, "success", noon.AddHours(-13), noon.AddHours(-6), 50 * gb), Ran(2, "skipped", noon.AddHours(-2), noon.AddHours(-2), 0), Ran(3, "success", noon.AddDays(-2), noon.AddDays(-2).AddHours(1), gb) };
+                var bars = JobTimelineView.Bars(night, noon);
+                var bar = Assert.Single(bars);   // dünden süren çalışma 00:00'dan çizilir; atlanan ve eski çalışmalar çizilmez
+                Assert.Equal((0d, 0.25, "success"), (bar.Start, bar.End, bar.Status));
+                Assert.Equal(0.5, Assert.Single(JobTimelineView.Bars(new[] { Ran(4, "running", noon.AddHours(-1), null, 0) }, noon)).End);
+                var timeline = JobTimelineView.Build(new List<TimelineRow>
+                {
+                    new("Gece SQL Yedeği", night, noon.AddHours(13)),
+                    new("Log Yedeği", Enumerable.Range(0, 12).Select(h => Ran(10 + h, h == 7 ? "failed" : "success", noon.AddHours(-12 + h), noon.AddHours(-12 + h).AddMinutes(6), gb / 10)).ToList(), noon.AddMinutes(15)),
+                    new("Proje Klasörleri", new[] { Ran(30, "running", noon.AddMinutes(-40), null, 0), Ran(31, "warning", noon.AddHours(-4), noon.AddHours(-3.5), 2 * gb) }, noon.AddHours(4)),
+                    new("Arşiv (elle)", new List<RunRecord>(), null),
+                }, noon);
+                Shot(new WUI.FluentWindow { Width = 1200, Height = 300, Content = new ScrollViewer { Padding = new Thickness(24), Content = timeline } }, "pano-cizelge.png", null, 900);
+                var clicks = 0;
+                var cards = new StackPanel();
+                cards.Children.Add(ServerStatusView.Build(new ServerStatus("SRV1", snapshot, sample, null, now), () => clicks++, () => clicks += 10, animate: false));
+                cards.Children.Add(ServerStatusView.Build(new ServerStatus("SRV9", null, null, "Sunucuya bağlanılamadı.", now)));
+                var board = new WUI.FluentWindow { Width = 1200, Height = 540, Content = new ScrollViewer { Padding = new Thickness(24), Content = cards } };
+                Shot(board, "pano-sunucu.png", null, 900);
                 Assert.Equal("+850 MB", DbSizeView.Signed(850L << 20));
                 Assert.Equal("99,8", DbSizeView.Percent(99.8));
                 Assert.StartsWith("−", DbSizeView.Signed(-5));
             }
             // Hata adımında kopyalama düğmesi bulunur; her adım sağ tıkla kopyalanır.
             File.AppendAllLines(RunLog.RunFile(detailRun), new[] { $"{DateTime.Now:yyyy-MM-dd} 02:10:03  [Satis.7z] HATA: Hedefe yazılamadı" });
-            var failing = new JobDetailWindow(job) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000, Top = -6000, ShowInTaskbar = false };
+            var failing = new JobDetailWindow(job, "Adım adım") { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000, Top = -6000, ShowInTaskbar = false };
             failing.Show();
             Pump(1500);
             var visuals = Tree(failing).ToList();

@@ -115,6 +115,8 @@
         <ui:InfoBar x:Name="ProblemBar" IsOpen="False" IsClosable="False" Severity="Warning" Margin="0,4,0,0" Cursor="Hand" MouseLeftButtonUp="Problems_Click" />
         <TextBlock x:Name="LiveTitle" Text="Canlı aktarımlar" FontSize="13.5" FontWeight="SemiBold" Visibility="Collapsed" Margin="0,8,0,6" />
         <UniformGrid x:Name="LivePanel" Columns="1" Margin="0,0,-8,0" />
+        <!-- SQL Server anlık durumu: Always On ve veritabanları. SQL işi yoksa boş kalır. -->
+        <StackPanel x:Name="ServerPanel" />
 
         <ui:Card Padding="12,10" Margin="0,4,0,0" VerticalContentAlignment="Top">
             <StackPanel>
@@ -135,6 +137,9 @@
                 <lvc:CartesianChart x:Name="Chart" Background="Transparent" Height="150" Margin="0,4,0,0" />
             </StackPanel>
         </ui:Card>
+
+        <!-- İş çizelgesi: bugünün zaman çizgisinde işlerin çalışmaları -->
+        <ContentControl x:Name="TimelineHost" Focusable="False" />
 
         <Grid Margin="0,8,0,0">
             <Grid.ColumnDefinitions>

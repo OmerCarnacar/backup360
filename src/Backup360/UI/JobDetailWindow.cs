@@ -33,7 +33,7 @@ public sealed class JobDetailWindow : WUI.FluentWindow
     private readonly System.Windows.Threading.DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(3) };
     private string _shownLog = "";
 
-    public JobDetailWindow(Job job)
+    public JobDetailWindow(Job job, string? tab = null)
     {
         _job = job;
         Title = job.Name;
@@ -88,7 +88,21 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         root.Children.Add(forecast);
 
         var tabs = new TabControl { Margin = new Thickness(24, 0, 24, 18) };
-        tabs.Items.Add(new TabItem { Header = "Adım adım", Content = new ScrollViewer { Content = new StackPanel { Children = { _stepsEmpty, _steps } }, Padding = new Thickness(0, 8, 8, 0) } });
+        // Pano: son durum, özet ve grafikler. Çalışma sürerken pencere "Adım adım" ile açılır.
+        var boardHost = new ScrollViewer { Padding = new Thickness(0, 8, 8, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var boardKey = "";
+        void DrawBoard()
+        {
+            var runs = Db.RunsOf("job", job.Id, 200);
+            var key = runs.Count == 0 ? "-" : $"{runs[0].Id}:{runs[0].Status}:{runs.Count}";
+            if (key == boardKey) return;
+            boardKey = key;
+            boardHost.Content = JobBoardView.Build(job, runs, DateTime.Now);
+        }
+        var boardTab = new TabItem { Header = "Pano", Content = boardHost };
+        tabs.Items.Add(boardTab);
+        var stepsTab = new TabItem { Header = "Adım adım", Content = new ScrollViewer { Content = new StackPanel { Children = { _stepsEmpty, _steps } }, Padding = new Thickness(0, 8, 8, 0) } };
+        tabs.Items.Add(stepsTab);
         tabs.Items.Add(new TabItem { Header = "Günlük", Content = _log });
         tabs.Items.Add(new TabItem { Header = "Yedekler", Content = BuildBackups() });
         tabs.Items.Add(new TabItem { Header = "Ayarlar", Content = new ScrollViewer { Content = BuildSettings(job), Padding = new Thickness(0, 8, 8, 0) } });
@@ -132,6 +146,14 @@ public sealed class JobDetailWindow : WUI.FluentWindow
             };
             tabs.Items.Add(sizeTab);
         }
+        // Panodan gelindiğinde istenen sekme doğrudan açılır.
+        Loaded += (_, _) =>
+        {
+            DrawBoard();
+            var wanted = tab ?? (Db.LastRun("job", job.Id)?.Status == "running" ? "Adım adım" : null);
+            if (wanted != null) tabs.SelectedItem = tabs.Items.OfType<TabItem>().FirstOrDefault(t => (string)t.Header == wanted) ?? tabs.SelectedItem;
+        };
+        _timer.Tick += (_, _) => DrawBoard();
         Grid.SetRow(tabs, 4);
         root.Children.Add(tabs);
         Content = root;

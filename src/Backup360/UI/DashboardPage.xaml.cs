@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -49,6 +50,8 @@ public partial class DashboardPage
     private readonly DispatcherTimer _live = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _slow = new() { Interval = TimeSpan.FromSeconds(30) };
+    private readonly DispatcherTimer _servers = new() { Interval = TimeSpan.FromSeconds(60) };
+    private bool _readingServers;
     private List<UpcomingVm> _upcoming = new();
 
     public DashboardPage()
@@ -58,15 +61,64 @@ public partial class DashboardPage
         _live.Tick += (_, _) => RefreshLive();
         _clock.Tick += (_, _) => _upcoming.ForEach(u => u.Tick());
         _slow.Tick += (_, _) => Ui.Guard(RefreshAsync);
+        _servers.Tick += (_, _) => Ui.Guard(RefreshServersAsync);
         Loaded += (_, _) =>
         {
             _live.Start();
             _clock.Start();
             _slow.Start();
+            _servers.Start();
             RefreshLive();
             Ui.Guard(RefreshAsync);
+            Ui.Guard(RefreshServersAsync);
         };
-        Unloaded += (_, _) => { _live.Stop(); _clock.Stop(); _slow.Stop(); };
+        Unloaded += (_, _) => { _live.Stop(); _clock.Stop(); _slow.Stop(); _servers.Stop(); };
+    }
+
+    /// <summary>
+    /// SQL Server işlerinin sunucularından Always On ve veritabanı durumunu okur. Sunucu başına en geniş iş
+    /// kullanılır. Yalnızca okur; pano açıkken dakikada bir yenilenir ve önceki okuma bitmeden yenisi başlamaz.
+    /// </summary>
+    private async Task RefreshServersAsync()
+    {
+        if (_readingServers) return;
+        var jobs = Db.Jobs().Where(j => j.Mode == "database" && j.DbEngine == "mssql")
+            .OrderByDescending(j => j.DbAll).ThenByDescending(j => j.DbNames.Count)
+            .DistinctBy(j => (j.DbServer.Trim().ToUpperInvariant(), j.DbPort, j.DbAuth, j.DbUser)).ToList();
+        if (jobs.Count == 0) { ServerPanel.Children.Clear(); return; }
+        _readingServers = true;
+        try
+        {
+            var states = await Task.Run(() => Task.WhenAll(jobs.Select(ReadServerAsync)));
+            if (!IsLoaded) return;
+            ServerPanel.Children.Clear();
+            for (var i = 0; i < jobs.Count; i++)
+            {
+                var job = jobs[i];
+                ServerPanel.Children.Add(ServerStatusView.Build(states[i],
+                    () => Ui.Navigate(this, typeof(HealthPage)),
+                    () => new JobDetailWindow(job, "Veritabanları") { Owner = Ui.Owner(this) }.ShowDialog()));
+            }
+        }
+        finally { _readingServers = false; }
+    }
+
+    private static async Task<ServerStatus> ReadServerAsync(Job job)
+    {
+        AgSnapshot? ag = null;
+        List<DbReport>? reports = null;
+        string? error = null;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            reports = await MsSql.ReportAsync(job, cts.Token);
+            ag = await AgHealth.ReadAsync(job, cts.Token);
+        }
+        catch (Exception e) when (e is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or OperationCanceledException or IOException)
+        {
+            error = e.Message;
+        }
+        return new ServerStatus(job.DbServer, ag, reports, error, DateTime.Now);
     }
 
     public void RefreshLive()
@@ -192,6 +244,8 @@ public partial class DashboardPage
         list.AddRange(Db.Rules().Where(r => r.Schedule.Type != "none").Select(r => new UpcomingVm(r.Name, $"{r.Group} · {r.Schedule.Describe()}", Next(TaskPlanner.RuleTask(r.Id)), Window(r.Schedule))));
         _upcoming = list.OrderBy(u => u.SortKey).ToList();
         Upcoming.ItemsSource = _upcoming;
+        TimelineHost.Content = jobs.Count == 0 ? null : JobTimelineView.Build(
+            jobs.Select(j => new TimelineRow(j.Name, _runs.Where(r => r.Kind == "job" && r.RefId == j.Id).ToList(), Next(TaskPlanner.JobTask(j.Id)))).ToList(), DateTime.Now);
         UpcomingEmpty.Visibility = _upcoming.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var next = _upcoming.FirstOrDefault(u => u.SortKey != DateTime.MaxValue);

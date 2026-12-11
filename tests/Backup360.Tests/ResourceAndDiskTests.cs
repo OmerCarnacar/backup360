@@ -153,3 +153,31 @@ public class DiskForecastTests
         Assert.Empty(DiskSpace.Forecast(job, Disk));
     }
 }
+
+public class JobBoardTests
+{
+    [Fact]
+    public void Job_board_summarizes_recent_runs()
+    {
+        RunRecord Run(long id, string status, string start, string? end, long bytes) => new(id, "job", 1, "Gece", start, end, status, "", bytes);
+        var runs = new List<RunRecord>
+        {
+            Run(5, "running", "2026-03-05 02:00:00", null, 0),
+            Run(4, "failed", "2026-03-04 02:00:00", "2026-03-04 02:10:00", 0),
+            Run(3, "skipped", "2026-03-03 12:00:00", "2026-03-03 12:00:01", 0),
+            Run(2, "success", "2026-03-03 02:00:00", "2026-03-03 03:00:00", 3600L * 1000),
+            Run(1, "success", "2026-03-02 02:00:00", "2026-03-02 02:30:00", 1800L * 3000),
+        };
+        var board = Backup360.UI.JobBoard.From(runs);
+        Assert.Equal((5L, 2L), (board.Last!.Id, board.LastGood!.Id));
+        Assert.Equal((3, 2), (board.Finished, board.Good));   // süren ve atlanan sayılmaz
+        Assert.Equal(2700, board.AverageSeconds);
+        Assert.Equal((3600L * 1000 + 1800L * 3000) / 2.0, board.AverageBytes);
+        Assert.Equal((3600L * 1000 + 1800L * 3000) / 5400.0, board.BytesPerSecond);
+
+        var empty = Backup360.UI.JobBoard.From(new List<RunRecord>());
+        Assert.Null(empty.Last);
+        Assert.Equal((0, 0d), (empty.Finished, empty.AverageSeconds));
+        Assert.Equal("3 saat önce", Backup360.UI.JobBoardView.Ago(TimeSpan.FromHours(3.5)));
+    }
+}
