@@ -147,6 +147,23 @@ public class ScreenTests
             });
             Db.RecordBackup("gdrive", "Backup360", "Muhasebe_20261209-020002.7z", job.Id, job.Name, 851_000_000, "abc");
             Shot(new JobDetailWindow(job), "is-ayrinti.png", null, 1500);
+            {
+                // Veritabanı boyutları: veri ve log silindirleri, günlük büyüme.
+                var gb = 1L << 30;
+                var sample = new List<DbSize>
+                {
+                    new("Muhasebe", 64 * gb, 18 * gb, 41, 850L << 20),
+                    new("ERP", 38 * gb, 30 * gb, 99.8, 420L << 20),
+                    new("Satis", 12 * gb, 2 * gb, 12, 96L << 20),
+                    new("Arsiv", 6 * gb, gb / 2, 3, -(20L << 20)),
+                    new("Portal", gb, gb / 4, 55, null),
+                    new("Test", gb / 8, gb / 16, 8, 0),
+                };
+                var view = new WUI.FluentWindow { Width = 1040, Height = 560, Content = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Build(sample, animate: false) } };
+                Shot(view, "veritabani-boyut.png", null, 900);
+                Assert.Equal("+850 MB", DbSizeView.Signed(850L << 20));
+                Assert.StartsWith("−", DbSizeView.Signed(-5));
+            }
             // Hata adımında kopyalama düğmesi bulunur; her adım sağ tıkla kopyalanır.
             File.AppendAllLines(RunLog.RunFile(detailRun), new[] { $"{DateTime.Now:yyyy-MM-dd} 02:10:03  [Satis.7z] HATA: Hedefe yazılamadı" });
             var failing = new JobDetailWindow(job) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000, Top = -6000, ShowInTaskbar = false };

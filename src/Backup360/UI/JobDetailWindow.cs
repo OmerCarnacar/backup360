@@ -92,6 +92,25 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         tabs.Items.Add(new TabItem { Header = "Günlük", Content = _log });
         tabs.Items.Add(new TabItem { Header = "Yedekler", Content = BuildBackups() });
         tabs.Items.Add(new TabItem { Header = "Ayarlar", Content = new ScrollViewer { Content = BuildSettings(job), Padding = new Thickness(0, 8, 8, 0) } });
+        if (job.Mode == "database" && job.DbEngine == "mssql")
+        {
+            // Boyutlar sekme ilk açıldığında sunucudan okunur; pencere açılışını bekletmez.
+            var sizes = new ScrollViewer { Padding = new Thickness(0, 10, 8, 0), Content = new TextBlock { Text = "Veritabanı boyutları okunuyor…", Opacity = 0.75 } };
+            var sizeTab = new TabItem { Header = "Veritabanları", Content = sizes };
+            var asked = false;
+            tabs.SelectionChanged += async (_, e) =>
+            {
+                if (asked || !ReferenceEquals(e.OriginalSource, tabs) || !ReferenceEquals(tabs.SelectedItem, sizeTab)) return;
+                asked = true;
+                try { sizes.Content = DbSizeView.Build(await MsSql.SizesAsync(job, CancellationToken.None)); }
+                catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or System.IO.IOException)
+                {
+                    sizes.Content = new TextBlock { Text = "Veritabanı boyutları okunamadı: " + ex.Message, TextWrapping = TextWrapping.Wrap, Foreground = Fmt.Danger };
+                    asked = false;   // sekmeye yeniden gelince tekrar denenir
+                }
+            };
+            tabs.Items.Add(sizeTab);
+        }
         Grid.SetRow(tabs, 4);
         root.Children.Add(tabs);
         Content = root;

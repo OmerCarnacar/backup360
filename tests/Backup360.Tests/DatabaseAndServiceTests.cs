@@ -283,6 +283,36 @@ public class DatabaseTests
     }
 
     [Fact]
+    public void Daily_growth_comes_from_two_full_backups()
+    {
+        var day = new DateTime(2026, 12, 1);
+        Assert.Equal(100, MsSql.DailyGrowth(1000, day, 2000, day.AddDays(10)));
+        Assert.Equal(-50, MsSql.DailyGrowth(1000, day, 500, day.AddDays(10)));
+        Assert.Null(MsSql.DailyGrowth(1000, day, 2000, day.AddHours(5)));   // bir günden kısa arayla oran çıkmaz
+    }
+
+    [Fact]
+    public async Task Database_sizes_list_data_log_and_growth()
+    {
+        using var s = new Sandbox();
+        var files = Directory.CreateDirectory(Path.Combine(s.Root, "mdf")).FullName;
+        var name = "b360_" + Guid.NewGuid().ToString("N")[..8];
+        await Sql($"CREATE DATABASE [{name}] ON (NAME=d, FILENAME='{files}\\{name}.mdf', SIZE=24MB) LOG ON (NAME=l, FILENAME='{files}\\{name}.ldf', SIZE=8MB)");
+        try
+        {
+            var job = DbJob("Boyut", "mssql");
+            job.DbServer = LocalDb;
+            job.DbNames = new() { name };
+            var size = Assert.Single(await MsSql.SizesAsync(job, default));
+            Assert.Equal(name, size.Name);
+            Assert.True(size.DataBytes >= 24L << 20, size.ToString());
+            Assert.True(size.LogBytes >= 8L << 20, size.ToString());
+            Assert.Null(size.DailyGrowth);   // yedek geçmişi yok
+        }
+        finally { await Drop(name); }
+    }
+
+    [Fact]
     public void Largest_databases_are_backed_up_first()
     {
         DbInfo Db(string n) => new(n, "ONLINE", "FULL", false, null, null, null, true);

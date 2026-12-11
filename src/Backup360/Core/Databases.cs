@@ -17,6 +17,9 @@ public static class BackupHealth
         e.Errors.Cast<SqlError>().Any(x => CorruptionErrors.Contains(x.Number) || (x.Number is >= 8900 and <= 8999 && x.Number != 8921));
 }
 
+/// <summary>Bir veritabanının boyutları: veri dosyaları, günlük dosyası, günlüğün doluluğu (%) ve günlük büyüme (bayt/gün).</summary>
+public sealed record DbSize(string Name, long DataBytes, long LogBytes, double? LogUsedPercent, long? DailyGrowth);
+
 public sealed record DbInfo(string Name, string State, string Recovery, bool InAg, string? AgName, string? Role, string? SyncState, bool Preferred)
 {
     public string Label => InAg ? $"{Name}   [Always On: {AgName} · {Role} · {SyncState}]" : Name;
@@ -104,6 +107,61 @@ public static class MsSql
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct)) result[r.GetString(0)] = r.GetInt64(1);
         return result;
+    }
+
+    private const string GrowthQuery = """
+        WITH b AS (
+            SELECT database_name, CAST(backup_size AS float) AS size, backup_finish_date AS at,
+                   ROW_NUMBER() OVER (PARTITION BY database_name ORDER BY backup_finish_date) AS first_no,
+                   ROW_NUMBER() OVER (PARTITION BY database_name ORDER BY backup_finish_date DESC) AS last_no
+            FROM msdb.dbo.backupset
+            WHERE type = 'D' AND backup_finish_date >= DATEADD(day, -60, GETDATE()))
+        SELECT f.database_name, f.size, f.at, l.size, l.at
+        FROM b f JOIN b l ON l.database_name = f.database_name AND l.last_no = 1
+        WHERE f.first_no = 1
+        """;
+
+    /// <summary>
+    /// İki tam yedek arasındaki boyut farkından günlük büyüme (bayt/gün). Aradaki süre bir günden kısaysa
+    /// güvenilir bir oran çıkmaz, null döner. Küçülme negatif değerdir.
+    /// </summary>
+    public static long? DailyGrowth(double firstSize, DateTime first, double lastSize, DateTime last)
+    {
+        var days = (last - first).TotalDays;
+        return days < 1 ? null : (long)((lastSize - firstSize) / days);
+    }
+
+    /// <summary>
+    /// İşin veritabanlarının veri ve günlük (log) dosyası boyutları, günlüğün doluluğu ve günlük büyüme.
+    /// Büyüme, SQL Server'ın yedek geçmişindeki (msdb) son 60 günün ilk ve son tam yedeğinden hesaplanır;
+    /// geçmiş yoksa ya da okunamıyorsa null kalır. Büyükten küçüğe sıralıdır.
+    /// </summary>
+    public static async Task<List<DbSize>> SizesAsync(Job j, CancellationToken ct)
+    {
+        var names = Select(j, await ListAsync(j, ct)).Select(d => d.Name).ToList();
+        var data = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var log = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var growth = new Dictionary<string, long?>(StringComparer.OrdinalIgnoreCase);
+        await using (var c = await OpenAsync(j, ct))
+        {
+            await using (var cmd = new SqlCommand("SELECT d.name, mf.type, SUM(CAST(mf.size AS bigint)) * 8192 FROM sys.master_files mf JOIN sys.databases d ON d.database_id = mf.database_id WHERE mf.type IN (0, 1) GROUP BY d.name, mf.type", c))
+            await using (var r = await cmd.ExecuteReaderAsync(ct))
+                while (await r.ReadAsync(ct)) (r.GetByte(1) == 0 ? data : log)[r.GetString(0)] = r.GetInt64(2);
+            try
+            {
+                await using var cmd = new SqlCommand(GrowthQuery, c);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                while (await r.ReadAsync(ct))
+                    growth[r.GetString(0)] = DailyGrowth(r.GetDouble(1), r.GetDateTime(2), r.GetDouble(3), r.GetDateTime(4));
+            }
+            catch (SqlException) { }   // msdb okunamıyorsa büyüme gösterilmez
+        }
+        var states = new Dictionary<string, LogState>();
+        try { states = await LogStatesAsync(j, ct); }
+        catch (SqlException) { }
+        return names.Select(n => new DbSize(n, data.GetValueOrDefault(n), log.GetValueOrDefault(n),
+                states.TryGetValue(n, out var st) ? st.PercentUsed : null, growth.GetValueOrDefault(n)))
+            .OrderByDescending(d => d.DataBytes + d.LogBytes).ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     /// <summary>
