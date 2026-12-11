@@ -50,6 +50,7 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition());
         root.Children.Add(new WUI.TitleBar { Title = "İş ayrıntısı", ShowMinimize = false });
 
@@ -74,12 +75,24 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         Grid.SetRow(facts, 2);
         root.Children.Add(facts);
 
+        // Yerel hedef diskin doluluk tahmini; bulut hedeflerinde satır görünmez.
+        var forecast = new StackPanel { Margin = new Thickness(26, 0, 24, 10) };
+        foreach (var f in DiskSpace.Forecast(job))
+        {
+            var line = new TextBlock { Text = DiskSpace.Describe(f), FontSize = 13, TextWrapping = TextWrapping.Wrap };
+            if (f.DaysLeft is < 2) { line.Foreground = Fmt.Danger; line.FontWeight = FontWeights.SemiBold; }
+            else line.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+            forecast.Children.Add(line);
+        }
+        Grid.SetRow(forecast, 3);
+        root.Children.Add(forecast);
+
         var tabs = new TabControl { Margin = new Thickness(24, 0, 24, 18) };
         tabs.Items.Add(new TabItem { Header = "Adım adım", Content = new ScrollViewer { Content = new StackPanel { Children = { _stepsEmpty, _steps } }, Padding = new Thickness(0, 8, 8, 0) } });
         tabs.Items.Add(new TabItem { Header = "Günlük", Content = _log });
         tabs.Items.Add(new TabItem { Header = "Yedekler", Content = BuildBackups() });
         tabs.Items.Add(new TabItem { Header = "Ayarlar", Content = new ScrollViewer { Content = BuildSettings(job), Padding = new Thickness(0, 8, 8, 0) } });
-        Grid.SetRow(tabs, 3);
+        Grid.SetRow(tabs, 4);
         root.Children.Add(tabs);
         Content = root;
 
@@ -230,7 +243,10 @@ public sealed class JobDetailWindow : WUI.FluentWindow
             var text = new TextBlock { Text = step.Text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) };
             if (step.Error) text.Foreground = Fmt.Danger;
             // Her adım sağ tıkla kopyalanır; hata adımında görünür bir düğme de vardır (destek için yapıştırılır).
-            var copied = $"{_job.Name} · {item.Name} · {step.Time:dd.MM.yyyy HH:mm:ss}{Environment.NewLine}{step.Text}";
+            // Hata adımında çözüm de yazar ve kopyalanan metne eklenir.
+            var advice = step.Error ? Problems.Advice(step.Text).Text : "";
+            var copied = $"{_job.Name} · {item.Name} · {step.Time:dd.MM.yyyy HH:mm:ss}{Environment.NewLine}{step.Text}" +
+                (advice.Length > 0 ? $"{Environment.NewLine}{Environment.NewLine}Çözüm: {advice}" : "");
             var copy = new MenuItem { Header = "Kopyala" };
             copy.Click += (_, _) => Copy(copied);
             text.ContextMenu = new ContextMenu { Items = { copy } };
@@ -239,7 +255,11 @@ public sealed class JobDetailWindow : WUI.FluentWindow
             {
                 var button = new WUI.Button { Content = "Hatayı kopyala", Icon = new WUI.SymbolIcon(WUI.SymbolRegular.Copy24), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 2, 0, 8), HorizontalAlignment = HorizontalAlignment.Left };
                 button.Click += (_, _) => button.Content = Copy(copied) ? "Kopyalandı" : "Kopyalanamadı";
-                body = new StackPanel { Children = { text, button } };
+                var solution = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 6) };
+                solution.Inlines.Add(new System.Windows.Documents.Run("Çözüm: ") { FontWeight = FontWeights.SemiBold });
+                solution.Inlines.Add(new System.Windows.Documents.Run(advice));
+                solution.ContextMenu = text.ContextMenu;
+                body = new StackPanel { Children = { text, solution, button } };
             }
             foreach (var (cell, col) in new (UIElement, int)[] { (time, 0), (spent, 1), (body, 2) })
             {
@@ -312,6 +332,7 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         if (j.Keep > 0) keep.Add($"son {j.Keep} yedek");
         if (j.KeepDays > 0) keep.Add($"{j.KeepDays} günden eskiler silinir");
         if (j.OnePerDay) keep.Add("günde bir");
+        if (j.DeleteOldestWhenFull) keep.Add("yer kalmazsa en eskiler silinir");
         rows.Add(("Saklama", keep.Count > 0 ? string.Join(", ", keep) : "sınırsız"));
         rows.Add(("Düşük etki modu", j.LowImpact ? "Açık" : "Kapalı"));
         rows.Add(("Gecikme alarmı", j.AlertHours < 0 ? "Kapalı" : j.AlertHours > 0 ? $"{j.AlertHours} saat" : "Zamanlamaya göre"));

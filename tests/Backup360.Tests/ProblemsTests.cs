@@ -71,6 +71,8 @@ public class ProblemsTests
     [InlineData("kaynak bulunamadı: E:\\Projeler", "job", "Kaynaklar sekmesini")]
     [InlineData("Parmak izi değişmiş: dosya bozulmuş veya değiştirilmiş", "health", "Yedek Sağlığı")]
     [InlineData("The transaction log for database 'Muhasebe' is full due to 'LOG_BACKUP' and the holdup lsn is (3977:89158:2).", "job", "log yedeğini alın")]
+    [InlineData("The transaction log for database 'Muhasebe' is full due to 'LOG_BACKUP' (%100 dolu, dosya büyüyemiyor).", "job", "BACKUP LOG [Muhasebe] TO DISK = N'Muhasebe_LOG.trn'")]
+    [InlineData("Y:/Yedek: There is not enough space on the disk. : 'Y:/Yedek/ERP_FULL.7z.b360indir'", "job", "en eski yedekleri sırayla sil")]
     [InlineData("The transaction log for database 'ERP' is full due to 'ACTIVE_TRANSACTION'.", "job", "DBCC OPENTRAN")]
     [InlineData("bilinmeyen bir şey oldu", "retry", "yeniden çalıştırın")]
     public void Every_problem_gets_a_concrete_next_step(string message, string go, string expected)

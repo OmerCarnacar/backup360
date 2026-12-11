@@ -59,6 +59,7 @@ public partial class JobEditorWindow
         Keep.Value = job.Keep;
         KeepDays.Value = job.KeepDays;
         OnePerDay.IsChecked = job.OnePerDay;
+        DeleteOldestWhenFull.IsChecked = job.DeleteOldestWhenFull;
         DiffOn.IsChecked = job.Differential;
         FullEvery.Value = Math.Max(1, job.FullEveryDays);
         _schedule = new ScheduleEditor(job.Schedule);
@@ -377,6 +378,7 @@ public partial class JobEditorWindow
             _job.Keep = (int)(Keep.Value ?? 0);
             _job.KeepDays = (int)(KeepDays.Value ?? 0);
             _job.OnePerDay = OnePerDay.IsChecked == true;
+            _job.DeleteOldestWhenFull = DeleteOldestWhenFull.IsChecked == true;
             _job.Differential = DiffOn.IsChecked == true;
             _job.FullEveryDays = Math.Max(1, (int)(FullEvery.Value ?? 7));
             _job.Schedule = _schedule.Value;

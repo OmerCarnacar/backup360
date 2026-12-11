@@ -155,6 +155,7 @@ public class ScreenTests
             var visuals = Tree(failing).ToList();
             Assert.Contains(visuals.OfType<WUI.Button>(), x => x.Content as string == "Hatayı kopyala");
             Assert.Contains(visuals.OfType<TextBlock>(), x => x.Text.Contains("Hedefe yazılamadı") && x.ContextMenu != null);
+            Assert.Contains(visuals.OfType<TextBlock>(), x => x.Inlines.OfType<System.Windows.Documents.Run>().Any(r => r.Text == "Çözüm: "));
             failing.Close();
             Db.FinishRun(detailRun, "success", "2 öğe", 851_000_000);
         }

@@ -48,6 +48,8 @@ public sealed class Job
     public int DaysFilter { get; set; }   // >0 ise yalnızca son N günde değişen alt klasörler
     public int KeepDays { get; set; }     // >0 ise N günden eski yedekler silinir
     public bool OnePerDay { get; set; }   // aynı gün içinde her öğenin yalnızca en son yedeği kalır
+    /// <summary>Yerel hedefte yer kalmazsa işin en eski yedekleri sırayla silinir; her öğenin en yeni yedeği korunur.</summary>
+    public bool DeleteOldestWhenFull { get; set; }
     public bool Differential { get; set; }   // tam + fark yedeği (yalnızca sıkıştırılmış yedeklerde)
     public int FullEveryDays { get; set; } = 7;   // fark açıkken tam yedek kaç günde bir alınır
     public List<string> Targets { get; set; } = new();

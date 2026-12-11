@@ -417,6 +417,13 @@ public static class BackupRunner
 
         public void AddBytes(long bytes) { lock (_gate) Total += bytes; }
 
+        private readonly Dictionary<string, long> _reserved = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Hedefe şu an gönderilmekte olan dosyaların toplam boyutu.</summary>
+        public long Reserved(string target) { lock (_gate) return _reserved.GetValueOrDefault(target); }
+
+        public void Reserve(string target, long bytes) { lock (_gate) _reserved[target] = Math.Max(0, _reserved.GetValueOrDefault(target) + bytes); }
+
         public void Fail(string label, string message, bool corrupt)
         {
             lock (_gate)
@@ -706,7 +713,27 @@ public static class BackupRunner
                 {
                     run.Board.Show(p.Label, "upload");
                     log.Write($"[{p.Label}] gönderiliyor: {target}:{folder}");
-                    await Cloud.UploadAsync(file, target, folder, log.Write, s => run.Board.Report(p.Label, s), ct);
+                    var reserved = false;
+                    try
+                    {
+                        if (job.DeleteOldestWhenFull)
+                        {
+                            // Aynı anda süren diğer gönderimlerin yeri de hesaba katılır; silme ve saklama kuralı sırayla çalışır.
+                            await run.Retention.WaitAsync(ct);
+                            try
+                            {
+                                await Cloud.MakeRoomAsync(target, run.BaseFolder, size + run.Reserved(target), log.Write, ct);
+                                run.Reserve(target, size);
+                                reserved = true;
+                            }
+                            finally { run.Retention.Release(); }
+                        }
+                        await Cloud.UploadAsync(file, target, folder, log.Write, s => run.Board.Report(p.Label, s), ct);
+                    }
+                    finally
+                    {
+                        if (reserved) run.Reserve(target, -size);
+                    }
                     Db.RecordBackup(target, run.BaseFolder, relative, job.Id, job.Name, size, fingerprint);
                     run.Board.Show(p.Label, "retention");
                     await run.Retention.WaitAsync(ct);

@@ -113,6 +113,8 @@
                             <StackPanel Grid.Column="2"><TextBlock Text="Şu kadar günden eskileri sil (0 = silme)" Style="{StaticResource FieldLabel}" /><ui:NumberBox x:Name="KeepDays" Minimum="0" Maximum="36500" /></StackPanel>
                         </Grid>
                         <CheckBox x:Name="OnePerDay" Content="Aynı gün yeniden yedeklenirse o günün önceki yedeğini sil" Margin="0,8,0,0" />
+                        <CheckBox x:Name="DeleteOldestWhenFull" Content="Hedef diskte yer kalmazsa en eski yedekleri sırayla sil" Margin="0,4,0,0"
+                                  ToolTip="Yalnızca yerel disk ve ağ sürücüsü hedeflerinde. Yeni yedek sığana kadar bu işin en eski yedekleri silinir; her veritabanının ya da klasörün en yeni yedeği hiçbir zaman silinmez." />
                         <CheckBox x:Name="DiffOn" Content="Tam + fark yedeği: arada yalnızca değişen dosyaları yedekle" Margin="0,8,0,0" Checked="AnyChanged" Unchecked="AnyChanged" />
                         <StackPanel Orientation="Horizontal" Margin="28,4,0,0">
                             <TextBlock Text="Tam yedek her" VerticalAlignment="Center" Margin="0,0,8,0" />

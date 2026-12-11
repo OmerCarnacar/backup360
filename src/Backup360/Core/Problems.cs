@@ -69,7 +69,7 @@ public static class Problems
         if (LogFull(message) is { } full)
             return (full.Wait switch
             {
-                "LOG_BACKUP" => $"SQL Server'da {full.Db} veritabanının işlem günlüğü (log dosyası) doldu, çünkü günlük yedeği (log yedeği) alınmıyor. Veritabanı tam kurtarma modunda (FULL); bu modda günlük yalnızca log yedeği alınınca boşalır. Günlük dolu kaldıkça veritabanına yazılamaz, bu veritabanını kullanan programlar hata verebilir. Acil: SQL Server'da bu veritabanının log yedeğini alın (ya da bilgi işlem/DBA'ya bildirin), sonra düzenli log yedeği planlayın. Backup360'ta SQL Yedekleme → Yeni iş → Yedek türü \"Günlük (Log)\" ile saatte bir alınabilir.",
+                "LOG_BACKUP" => $"SQL Server'da {full.Db} veritabanının işlem günlüğü (log dosyası) doldu, çünkü günlük yedeği (log yedeği) alınmıyor. Veritabanı tam kurtarma modunda (FULL); bu modda günlük yalnızca log yedeği alınınca boşalır. Günlük dolu kaldıkça veritabanına yazılamaz, bu veritabanını kullanan programlar hata verebilir. Acil: SQL Server'da bu veritabanının log yedeğini alın (ya da bilgi işlem/DBA'ya bildirin), sonra düzenli log yedeği planlayın. Backup360'ta SQL Yedekleme → Yeni iş → Yedek türü \"Günlük (Log)\" ile saatte bir alınabilir. SQL Server Management Studio'da çalıştırılacak komut: BACKUP LOG [{full.Db}] TO DISK = N'{full.Db}_LOG.trn' WITH COMPRESSION, CHECKSUM;",
                 "ACTIVE_TRANSACTION" => $"SQL Server'da {full.Db} veritabanının işlem günlüğü doldu, çünkü çok uzun süren açık bir işlem var. Bilgi işlem/DBA ile açık işlemi bulup (DBCC OPENTRAN) bitirin; ardından işi yeniden çalıştırın.",
                 "AVAILABILITY_REPLICA" => $"SQL Server'da {full.Db} veritabanının işlem günlüğü doldu, çünkü Always On ikincil replikası geride kalmış ya da bağlı değil. Yedek Sağlığı sayfasındaki Always On durumunu kontrol edin; replika eşitlenince günlük boşalır.",
                 _ => $"SQL Server'da {full.Db} veritabanının işlem günlüğü doldu ({full.Wait}). Günlük dosyasının bulunduğu diskte yer olduğunu ve günlüğün büyüme sınırını bilgi işlem/DBA ile kontrol edin.",
@@ -88,6 +88,8 @@ public static class Problems
             return ("Google projenizde Drive API kapalı. Hedefler sayfasındaki tanımlama ekranından \"Drive API'yi etkinleştir\" düğmesiyle açın.", GoTargets);
         if (Has("depolama alanı dolu"))
             return ("Hedefte yer kalmadı. Hedefte yer açın ya da işin saklanacak yedek sayısını azaltın, sonra işi yeniden çalıştırın.", GoJob);
+        if (Has("not enough space on the disk", "Diskte yeterli alan yok", "Diskte yeterli yer yok"))
+            return ("Hedef diskte yer kalmadı. Hedefteki eski yedeklerden silin ya da işin Düzenle ekranında saklanacak yedek sayısını azaltın, sonra işi yeniden çalıştırın. Bir daha olmaması için aynı ekranda \"Hedef diskte yer kalmazsa en eski yedekleri sırayla sil\" seçeneğini açabilirsiniz; her öğenin en yeni yedeği korunur.", GoJob);
         if (Has("istek sınırı"))
             return ("Sağlayıcı geçici olarak yavaşlattı. Birkaç dakika bekleyip işi yeniden çalıştırın.", GoRetry);
         if (Has("fidye"))

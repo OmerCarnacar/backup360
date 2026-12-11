@@ -120,3 +120,36 @@ public class ResourceAndDiskTests
         Assert.Null(DiskSpace.Measure(@"\\olmayan-sunucu-b360\paylasim\Yedekler"));
     }
 }
+
+public class DiskForecastTests
+{
+    [Fact]
+    public void Target_disk_forecast_uses_daily_average_and_free_space()
+    {
+        using var s = new Sandbox();
+        var job = new Job { Name = "Tahmin", Mode = "archive", Sources = new() { s.Tree("K") }, Formats = new() { "zip" }, Targets = new() { "gdrive" } };
+        Db.Save(job);
+        (string Root, long Free, long Total)? Disk(string path) => ("Y:/", 300L << 30, 2000L << 30);
+
+        // Geçmiş yokken yalnızca boş alan yazılır.
+        var empty = Assert.Single(DiskSpace.Forecast(job, Disk));
+        Assert.Null(empty.DaysLeft);
+        Assert.Equal("Y:/ hedef diski: 300,0 GB boş (toplam 2000,0 GB).", DiskSpace.Describe(empty));
+
+        // Aynı gün iki çalışma toplanır: 100 GB/gün → 300 GB boş alan 3 günde dolar.
+        Db.FinishRun(Db.StartRun("job", job.Id, job.Name), "success", "", 60L << 30);
+        Db.FinishRun(Db.StartRun("job", job.Id, job.Name), "failed", "", 40L << 30);
+        var f = Assert.Single(DiskSpace.Forecast(job, Disk));
+        Assert.Equal(100L << 30, f.DailyBytes);
+        Assert.Equal(3, f.DaysLeft!.Value, 3);
+        Assert.Contains("günde yaklaşık 100,0 GB yazılıyor · eski yedekler silinmezse yaklaşık 3 gün sonra dolar.", DiskSpace.Describe(f));
+
+        // Boş alan bir günlük yedeğe yetmiyorsa açıkça söylenir.
+        var tight = Assert.Single(DiskSpace.Forecast(job, _ => ("Y:/", 40L << 30, 2000L << 30)));
+        Assert.EndsWith("bir sonraki yedeğe yer yetmiyor.", DiskSpace.Describe(tight));
+
+        // Bulut hedefinde tahmin yoktur.
+        job.Targets = new() { "olmayan-bulut" };
+        Assert.Empty(DiskSpace.Forecast(job, Disk));
+    }
+}

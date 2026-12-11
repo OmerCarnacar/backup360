@@ -652,6 +652,65 @@ public static class Cloud
         }, ct);
     }
 
+    /// <summary>Hedef bu bilgisayarın eriştiği bir klasörse (yerel disk, ağ sürücüsü) yolu; bulut ve sunucu hedeflerinde null.</summary>
+    public static string? LocalRoot(string target) =>
+        IsLocalPath(target) ? target : TargetStore.Load(target) is { Type: "alias" or "local" } d && d.Path.Length > 0 ? d.Path : null;
+
+    /// <summary>Yer açılırken diskte fazladan bırakılan pay: dosya sistemi kayıtları ve aynı anda yazan başka işler için.</summary>
+    public const long RoomMargin = 256L << 20;
+
+    /// <summary>
+    /// Yerel hedefte yeni yedeğe yer kalmadıysa işin en eski yedeklerini, yetecek kadar yer açılana dek sırayla siler.
+    /// Her öğenin en yeni yedeği hiçbir zaman silinmez; fark yedekleri dayandıkları tam yedekten önce silinir.
+    /// Yalnızca Backup360'ın ad kalıbına uyan dosyalara dokunur. Yer zaten yetiyorsa ya da hedef yerel değilse
+    /// hiçbir şey yapmaz. Dönen değer: silinen dosya sayısı.
+    /// </summary>
+    public static Task<int> MakeRoomAsync(string target, string folder, long need, Action<string>? log, CancellationToken ct, Func<long?>? measure = null)
+    {
+        if (LocalRoot(target) is not { } root) return Task.FromResult(0);
+        long? Free() => measure != null ? measure() : DiskSpace.Measure(root)?.Free;
+        bool Enough() => Free() is not { } free || free >= need + RoomMargin;   // ölçülemiyorsa silinmez
+        if (Enough()) return Task.FromResult(0);
+        return UseAsync(target, async r =>
+        {
+            var pattern = new Regex(@"^(?:\d{4}-\d{2}-\d{2}/|\d{2}-\d{2}-\d{4}_\d{2}_\d{2}/)?(?<item>.+)_(?<stamp>\d{8}-\d{6})\.(?<ext>[A-Za-z0-9.]+)$", RegexOptions.CultureInvariant);
+            var candidates = (await r.ListTreeAsync(folder, false, ct)).Where(i => !i.IsDir)
+                .Select(i => (i.Path, i.Size, Match: pattern.Match(i.Path)))
+                .Where(x => x.Match.Success)
+                .Select(x =>
+                {
+                    var (item, baseStamp) = Differential.Split(x.Match.Groups["item"].Value);
+                    return (x.Path, x.Size, Item: item + "." + x.Match.Groups["ext"].Value, Stamp: x.Match.Groups["stamp"].Value, Base: baseStamp);
+                })
+                .GroupBy(x => x.Item, StringComparer.OrdinalIgnoreCase)
+                .SelectMany(g =>
+                {
+                    var list = g.OrderByDescending(x => x.Stamp, StringComparer.Ordinal).ToList();
+                    var drop = new HashSet<int>(Enumerable.Range(1, Math.Max(0, list.Count - 1)));
+                    Differential.ProtectBases(list.Select(x => (x.Stamp, x.Base)).ToList(), drop);
+                    return drop.Select(i => list[i]);
+                })
+                // En eski zincir önce; zincirin içinde fark yedekleri tam yedekten önce silinir.
+                .OrderBy(x => x.Base ?? x.Stamp, StringComparer.Ordinal).ThenBy(x => x.Base == null ? 1 : 0).ThenBy(x => x.Stamp, StringComparer.Ordinal)
+                .ToList();
+
+            var deleted = new List<string>();
+            foreach (var x in candidates)
+            {
+                if (Enough()) break;
+                ct.ThrowIfCancellationRequested();
+                await r.DeleteAsync(Remote.Join(folder, x.Path), false, ct);
+                Db.ForgetBackup(target, folder, x.Path);
+                deleted.Add(x.Path);
+                log?.Invoke($"  yer açmak için en eski yedek silindi: {target}:{Remote.Join(folder, x.Path)} ({x.Size / 1073741824.0:0.##} GB)");
+            }
+            await PruneEmptyAsync(r, folder, deleted.Select(path => Remote.Split(path).Parent), ct);
+            if (!Enough())
+                log?.Invoke($"  uyarı: {target} hedefinde yer yetmiyor: {need / 1073741824.0:0.##} GB gerekiyor, {(Free() ?? 0) / 1073741824.0:0.##} GB boş. Silinebilecek eski yedek kalmadı; her öğenin en yeni yedeği korunur.");
+            return deleted.Count;
+        }, ct);
+    }
+
     /// <summary>İşin hedefteki klasörü. Alt klasörleri ayrı gönderen iş, kendi adını taşıyan klasöre doğrudan yazar.</summary>
     public static string JobFolder(Job j)
     {

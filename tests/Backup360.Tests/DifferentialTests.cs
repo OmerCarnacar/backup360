@@ -107,6 +107,59 @@ public class DifferentialTests
     }
 
     [Fact]
+    public async Task Full_target_frees_room_by_deleting_oldest_backups_but_keeps_newest_of_each_item()
+    {
+        using var s = new Sandbox();
+        var root = Path.Combine(s.Cloud1, "gunluk");
+        string Stamp(int daysAgo) => DateTime.Today.AddDays(-daysAgo).AddHours(1).ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        string Put(string name, string? folder = null)
+        {
+            var dir = Directory.CreateDirectory(folder == null ? root : Path.Combine(root, folder)).FullName;
+            var path = Path.Combine(dir, name);
+            File.WriteAllText(path, new string('x', 1000));
+            return path;
+        }
+        long Used() => Directory.GetFiles(root, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);
+
+        var day = DateTime.Today.AddDays(-4).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var erp4 = Put($"ERP_FULL_{Stamp(4)}.7z", day);        // tarih klasöründeki yedek
+        var erp3 = Put($"ERP_FULL_{Stamp(3)}.7z");
+        var erp1 = Put($"ERP_FULL_{Stamp(1)}.7z");
+        var crm2 = Put($"CRM_FULL_{Stamp(2)}.7z");            // tek yedek: silinmez
+        var a5 = Put($"A_{Stamp(5)}.zip");                    // en eski zincir: tam
+        var a5diff = Put($"A_FARK-{Stamp(5)}_{Stamp(4)}.zip"); // ona dayanan fark, tamdan önce silinir
+        var a0 = Put($"A_{Stamp(0)}.zip");
+        var note = Put("notlar.txt");                         // Backup360 dosyası değil: dokunulmaz
+
+        // Disk: şu an 500 bayt (+pay) boş; silinen her dosya 1000 bayt açar.
+        var capacity = Used() + Cloud.RoomMargin + 500;
+        long? Free() => capacity - Used();
+
+        // Yer yetiyorsa hiçbir şey silinmez.
+        Assert.Equal(0, await Cloud.MakeRoomAsync("gdrive", "gunluk", 400, null, default, Free));
+        Assert.Equal(8, Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length);
+
+        // 2500 bayt gerek: iki dosya yeter; en eski zincirin önce farkı, sonra tamı silinir.
+        var lines = new List<string>();
+        Assert.Equal(2, await Cloud.MakeRoomAsync("gdrive", "gunluk", 2500, lines.Add, default, Free));
+        Assert.False(File.Exists(a5diff));
+        Assert.False(File.Exists(a5));
+        Assert.True(File.Exists(erp4) && File.Exists(erp3));
+        Assert.True(lines[0].Contains("yer açmak için en eski yedek silindi") && lines[0].Contains("A_FARK-"), string.Join("\n", lines));
+
+        // Çok büyük ihtiyaç: silinebilenlerin hepsi gider, her öğenin en yenisi ve yabancı dosya kalır; uyarı yazılır.
+        lines.Clear();
+        Assert.Equal(2, await Cloud.MakeRoomAsync("gdrive", "gunluk", 1_000_000, lines.Add, default, Free));
+        Assert.False(File.Exists(erp4) || File.Exists(erp3));
+        Assert.False(Directory.Exists(Path.Combine(root, day)));   // boşalan klasör kaldırılır
+        Assert.True(File.Exists(erp1) && File.Exists(crm2) && File.Exists(a0) && File.Exists(note));
+        Assert.Contains(lines, l => l.Contains("uyarı") && l.Contains("yer yetmiyor"));
+
+        // Boş alan ölçülemiyorsa ve bulut hedefinde hiçbir şey silinmez.
+        Assert.Equal(0, await Cloud.MakeRoomAsync("gdrive", "gunluk", 1_000_000, null, default, () => null));
+    }
+
+    [Fact]
     public async Task Retention_never_deletes_a_full_backup_while_a_differential_depends_on_it()
     {
         using var s = new Sandbox();

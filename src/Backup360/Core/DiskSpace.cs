@@ -6,6 +6,9 @@ namespace Backup360.Core;
 /// <summary>Bir diskin durumu: hangi işler hangi amaçla kullanıyor, boş alan ve sorunsa ne kadar gerektiği.</summary>
 public sealed record DiskIssue(string Root, string Uses, long Free, long Total, long Need, string Level, string Message);
 
+/// <summary>Yerel hedef diskin doluluk tahmini: günde yazılan ortalama ve bu hızla kaç gün sonra dolacağı.</summary>
+public sealed record DiskForecast(string Root, long Free, long Total, long DailyBytes, double? DaysLeft);
+
 /// <summary>
 /// Yedeklerin yazıldığı disklerde yeterli alan denetimi: geçici çalışma klasörü, SQL Server yedek klasörü ve
 /// yerel hedefler. İşin son başarılı yedeklerine göre gereken alan tahmin edilir. Alan yetmezse ya da disk
@@ -66,6 +69,36 @@ public static class DiskSpace
     private static string Size(long bytes) => bytes >= 1L << 30
         ? (bytes / (double)(1L << 30)).ToString("0.0", CultureInfo.GetCultureInfo("tr-TR")) + " GB"
         : (bytes / (double)(1L << 20)).ToString("0", CultureInfo.GetCultureInfo("tr-TR")) + " MB";
+
+    /// <summary>
+    /// İşin yerel hedef disklerinin ne zaman dolacağı tahmini. Günlük yazılan miktar, yedek gönderilen son 7 günün
+    /// ortalamasıdır. Tahmin eski yedeklerin silinmediğini varsayar; saklama kuralı çalışıyorsa disk daha geç dolar
+    /// ya da hiç dolmaz. Yedek geçmişi yoksa DaysLeft null döner.
+    /// </summary>
+    public static List<DiskForecast> Forecast(Job job, Func<string, (string Root, long Free, long Total)?>? measure = null)
+    {
+        measure ??= Measure;
+        var days = Db.RunsOf("job", job.Id, 90).Where(r => r.Bytes > 0 && r.Started.Length >= 10)
+            .GroupBy(r => r.Started[..10]).OrderByDescending(g => g.Key, StringComparer.Ordinal).Take(7)
+            .Select(g => g.Sum(r => r.Bytes)).ToList();
+        var daily = days.Count > 0 ? (long)days.Average() : 0;
+        var result = new List<DiskForecast>();
+        foreach (var target in job.Targets)
+        {
+            if (Cloud.LocalRoot(target) is not { } path || measure(path) is not { } m) continue;
+            if (result.Any(f => string.Equals(f.Root, m.Root, StringComparison.OrdinalIgnoreCase))) continue;
+            result.Add(new DiskForecast(m.Root, m.Free, m.Total, daily, daily > 0 ? m.Free / (double)daily : null));
+        }
+        return result;
+    }
+
+    public static string Describe(DiskForecast f)
+    {
+        var text = $"{f.Root} hedef diski: {Size(f.Free)} boş (toplam {Size(f.Total)})";
+        if (f.DaysLeft is not { } left) return text + ".";
+        text += $" · günde yaklaşık {Size(f.DailyBytes)} yazılıyor · ";
+        return text + (left < 1 ? "bir sonraki yedeğe yer yetmiyor." : $"eski yedekler silinmezse yaklaşık {Math.Floor(left):0} gün sonra dolar.");
+    }
 
     /// <summary>Disk başına değerlendirme. Aynı diski kullanan işlerin en büyük ihtiyacı esas alınır.</summary>
     public static List<DiskIssue> Check(IEnumerable<Job> jobs, Func<string, (string Root, long Free, long Total)?>? measure = null)
