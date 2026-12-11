@@ -1,3 +1,9 @@
+## 2026.12.11.0826
+
+### Eklendi
+- SQL Server işlerinin iş ayrıntısında "Veritabanları" sekmesi: her veritabanının veri ve log dosyası boyutu silindirlerle, log doluluğu ve günlük büyüme hızı çubukla gösterilir. Log %90 ve üzeri doluysa kırmızı görünür
+- Günlük büyüme SQL Server yedek geçmişinden (son 60 günün ilk ve son tam yedeği) hesaplanır; üstte toplam veri, toplam log ve toplam günlük büyüme yazar
+
 ## 2026.12.11.0810
 
 ### Eklendi
