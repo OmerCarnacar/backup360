@@ -5,6 +5,20 @@ namespace Backup360.Tests;
 
 public class RunStepsTests
 {
+    [Fact]
+    public void Step_view_is_rebuilt_only_when_its_content_changes()
+    {
+        var t = new DateTime(2026, 12, 14, 16, 48, 41);
+        var steps = new List<RunStep> { new(t, "tam yedek alınıyor", false), new(t, "Proje.zip: sıkıştırılıyor...", false) };
+        var a = new RunItem("Proje", t, t, RunItem.Running, steps);
+        // Aynı içerik, farklı bitiş zamanı (süre ilerliyor): görünüm yeniden kurulmaz.
+        Assert.Equal(Backup360.UI.JobDetailWindow.ViewKey(a, true), Backup360.UI.JobDetailWindow.ViewKey(a with { End = t.AddMinutes(3) }, true));
+        // Yeni adım ya da durum değişikliği görünümü yeniler.
+        var more = a with { Steps = steps.Append(new RunStep(t.AddMinutes(2), "doğrulanıyor", false)).ToList() };
+        Assert.NotEqual(Backup360.UI.JobDetailWindow.ViewKey(a, true), Backup360.UI.JobDetailWindow.ViewKey(more, true));
+        Assert.NotEqual(Backup360.UI.JobDetailWindow.ViewKey(a, true), Backup360.UI.JobDetailWindow.ViewKey(a with { Status = RunItem.Done }, true));
+    }
+
     private static readonly string[] Log =
     {
         "2026-12-09 02:00:03  === Yedekleme: GunlukYedek ===",

@@ -32,6 +32,10 @@ public sealed class JobDetailWindow : WUI.FluentWindow
     private readonly HashSet<string> _open = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Windows.Threading.DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(3) };
     private string _shownLog = "";
+    // Adım listesi her yenilemede baştan çizilmez: öğenin görünümü yalnızca içeriği değişince yenilenir,
+    // süren öğede yalnızca süre yazıları güncellenir. Böylece liste titremez, kaydırma ve açık öğeler yerinde kalır.
+    private readonly Dictionary<string, (string Key, FrameworkElement View, Action? Tick)> _views = new(StringComparer.OrdinalIgnoreCase);
+    private long _shownRun = -1;
 
     public JobDetailWindow(Job job, string? tab = null)
     {
@@ -177,7 +181,12 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         root.Children.Add(tabs);
         Content = root;
 
-        _runs.SelectionChanged += (_, _) => { _open.Clear(); _shownLog = ""; ShowRun(); };
+        _runs.SelectionChanged += (_, _) =>
+        {
+            if (_runs.SelectedItem is not RunChoice choice) return;
+            if (choice.Run.Id != _shownRun) { _open.Clear(); _shownLog = ""; }
+            ShowRun();
+        };
         _timer.Tick += (_, _) => Refresh();
         Loaded += (_, _) => { LoadRuns(); _timer.Start(); };
         Closed += (_, _) => _timer.Stop();
@@ -238,18 +247,28 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         // Seçili çalışma sürüyorsa ya da yeni bir çalışma başladıysa görünüm güncellenir.
         var latest = Db.LastRun("job", _job.Id);
         var selected = (_runs.SelectedItem as RunChoice)?.Run;
-        if (latest != null && (selected == null || latest.Id != ((List<RunChoice>?)_runs.ItemsSource)?.FirstOrDefault()?.Run.Id || selected.Status == "running"))
+        if (latest == null) return;
+        var newest = ((List<RunChoice>?)_runs.ItemsSource)?.FirstOrDefault()?.Run;
+        // Liste yalnızca yeni bir çalışma başlayınca ya da seçili çalışma bitince yeniden kurulur;
+        // süren çalışmada yalnızca değişen yazılar güncellenir (pencere titremez).
+        if (selected != null && newest != null && latest.Id == newest.Id && selected.Id == latest.Id && latest.Status == selected.Status)
         {
-            var wasNewest = selected == null || selected.Id == ((List<RunChoice>?)_runs.ItemsSource)?.FirstOrDefault()?.Run.Id;
+            if (selected.Status == "running") ShowRun(latest);
+            return;
+        }
+        if (selected == null || latest.Id != newest?.Id || selected.Status == "running")
+        {
+            var wasNewest = selected == null || selected.Id == newest?.Id;
             LoadRuns();
             if (wasNewest && _runs.Items.Count > 0) _runs.SelectedIndex = 0;
             ShowRun();
         }
     }
 
-    private void ShowRun()
+    private void ShowRun(RunRecord? fresh = null)
     {
-        if (_runs.SelectedItem is not RunChoice { Run: var run }) return;
+        if (_runs.SelectedItem is not RunChoice { Run: var selected }) return;
+        var run = fresh != null && fresh.Id == selected.Id ? fresh : selected;
         var running = run.Status == "running";
         var (status, brush) = Fmt.Status(run.Status);
         _status.Text = status;
@@ -262,9 +281,35 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         var items = RunSteps.ReadRun(run.Id, running);
         _stepsEmpty.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (items.Count == 0) _stepsEmpty.Text = "Bu çalışmanın günlüğü bulunamadı.";
-        _steps.Children.Clear();
-        foreach (var item in items.OrderBy(i => i.Name == RunSteps.General ? 0 : 1).ThenBy(i => i.Start))
-            _steps.Children.Add(ItemView(item, running));
+        if (_shownRun != run.Id)
+        {
+            _steps.Children.Clear();
+            _views.Clear();
+            _shownRun = run.Id;
+        }
+        var ordered = items.OrderBy(i => i.Name == RunSteps.General ? 0 : 1).ThenBy(i => i.Start).ToList();
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var item = ordered[i];
+            var key = ViewKey(item, running);
+            FrameworkElement view;
+            if (_views.TryGetValue(item.Name, out var known) && known.Key == key)
+            {
+                known.Tick?.Invoke();
+                view = known.View;
+            }
+            else
+            {
+                if (known.View != null) _steps.Children.Remove(known.View);
+                view = ItemView(item, running, out var tick);
+                _views[item.Name] = (key, view, tick);
+            }
+            if (i < _steps.Children.Count && ReferenceEquals(_steps.Children[i], view)) continue;
+            _steps.Children.Remove(view);
+            _steps.Children.Insert(Math.Min(i, _steps.Children.Count), view);
+        }
+        while (_steps.Children.Count > ordered.Count) _steps.Children.RemoveAt(_steps.Children.Count - 1);
+        foreach (var gone in _views.Keys.Where(k => ordered.All(o => !string.Equals(o.Name, k, StringComparison.OrdinalIgnoreCase))).ToList()) _views.Remove(gone);
 
         var text = RunSteps.ReadText(run.Id);
         if (text != _shownLog)
@@ -276,8 +321,14 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         }
     }
 
-    private FrameworkElement ItemView(RunItem item, bool running)
+    /// <summary>Öğenin görünümünü belirleyen içerik: durum ve adımlar. Aynı kaldıkça görünüm yeniden kurulmaz.</summary>
+    public static string ViewKey(RunItem item, bool running) =>
+        $"{item.Status}|{running}|{item.Start:O}|{item.Steps.Count}|{string.Join("\n", item.Steps.Select(x => x.Time.Ticks + (x.Error ? "!" : ":") + x.Text))}";
+
+    private FrameworkElement ItemView(RunItem item, bool running, out Action? tick)
     {
+        TextBlock? lastSpent = null;
+        DateTime lastStepTime = default;
         var color = item.Status switch
         {
             RunItem.Done => Fmt.Success,
@@ -321,6 +372,7 @@ public sealed class JobDetailWindow : WUI.FluentWindow
             list.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var time = Muted(step.Time.ToString("HH:mm:ss"));
             var spent = Muted(next is { } n && n > step.Time ? Fmt.Duration((long)(n - step.Time).TotalSeconds) : "");
+            if (i == item.Steps.Count - 1) { lastSpent = spent; lastStepTime = step.Time; }
             var text = new TextBlock { Text = step.Text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) };
             if (step.Error) text.Foreground = Fmt.Danger;
             // Her adım sağ tıkla kopyalanır; hata adımında görünür bir düğme de vardır (destek için yapıştırılır).
@@ -358,6 +410,12 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         expander.Expanded += (_, _) => _open.Add(item.Name);
         expander.Collapsed += (_, _) => _open.Remove(item.Name);
         if (expander.IsExpanded) _open.Add(item.Name);
+        // Süren öğede yalnızca geçen süre değişir; yazılar yerinde güncellenir.
+        tick = item.Status != RunItem.Running ? null : () =>
+        {
+            duration.Text = Fmt.Duration((long)(DateTime.Now - item.Start).TotalSeconds);
+            if (lastSpent != null && DateTime.Now > lastStepTime) lastSpent.Text = Fmt.Duration((long)(DateTime.Now - lastStepTime).TotalSeconds);
+        };
         return expander;
     }
 
