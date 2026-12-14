@@ -105,6 +105,58 @@ public class LocalOnlyTests
         Assert.Equal(2, (await RestoreCatalog.ListAsync(job, default)).Count);
     }
 
+    /// <summary>
+    /// Gerçek kullanımda bulundu: hedef disk dolunca gönderim başarısız oluyor, saklama kuralı yalnızca başarılı
+    /// gönderimden sonra çalıştığı için eski yedekler hiç silinmiyor ve disk dolu kalıyordu.
+    /// </summary>
+    [Fact]
+    public async Task Expired_backups_are_deleted_before_the_new_backup_is_taken()
+    {
+        using var s = new Sandbox();
+        var target = Path.Combine(s.Root, "Hedef");
+        var root = Path.Combine(s.Root, "Projeler");
+        Directory.CreateDirectory(Path.Combine(root, "P1"));
+        File.WriteAllText(Path.Combine(root, "P1", "a.txt"), "veri");
+        var job = new Job { Name = "Gece", Mode = "dated", UseDateFolder = false, DatedOutput = "archive", Sources = new() { root }, Formats = new() { "7z" }, Targets = new() { target }, RemoteFolder = "GECE", Keep = 0, KeepDays = 2 };
+        Db.Save(job);
+        string Stamp(int daysAgo) => DateTime.Now.AddDays(-daysAgo).ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        var folder = Directory.CreateDirectory(Path.Combine(target, "GECE")).FullName;
+        var expired = Path.Combine(folder, $"P1_{Stamp(10)}.7z");
+        var newestOld = Path.Combine(folder, $"P1_{Stamp(5)}.7z");
+        var onlyCopy = Path.Combine(folder, $"P9_{Stamp(10)}.7z");
+        foreach (var f in new[] { expired, newestOld, onlyCopy }) File.WriteAllText(f, "eski");
+
+        var lines = new List<string>();
+        var r = await BackupRunner.RunAsync(job.Id, l => { lock (lines) lines.Add(l); }, default);
+        Assert.True(r.Status == "success", r.Detail);
+        var deleted = lines.FindIndex(l => l.Contains("eski yedek silindi") && l.Contains(Path.GetFileName(expired)));
+        var summary = lines.FindIndex(l => l.Contains("yeni yedekten önce silindi"));
+        var sending = lines.FindIndex(l => l.Contains("gönderiliyor"));
+        Assert.True(deleted >= 0 && summary > deleted && sending > summary, string.Join("\n", lines));
+        Assert.False(File.Exists(expired));
+        Assert.True(File.Exists(onlyCopy));   // tek yedek süresi geçse de silinmez
+        // İş başında P1'in en yeni yedeği korunur; yenisi alındıktan sonra o da süresi geçtiği için silinir.
+        Assert.Contains(lines.Skip(sending), l => l.Contains("eski yedek silindi") && l.Contains(Path.GetFileName(newestOld)));
+    }
+
+    [Fact]
+    public void Leftover_sql_work_files_of_this_job_are_found_only_when_old()
+    {
+        using var s = new Sandbox();
+        var dir = Directory.CreateDirectory(Path.Combine(s.Root, "Calisma")).FullName;
+        var now = new DateTime(2026, 3, 10, 1, 0, 0);
+        string Put(string name) { var p = Path.Combine(dir, name); File.WriteAllText(p, "x"); return p; }
+        var old = Put("ERP_FULL_20260309-010002.bak");          // dünkü yarım kalmış çalışma
+        var oldLog = Put("ERP_LOG_20260308-120000.trn");        // başka türde: bu işin değil
+        Put("ERP_FULL_20260309-200000.bak");                    // 5 saat önce: süren bir çalışmanın olabilir
+        Put("Muhasebe_FULL_20260301-010002.bak");               // bu işin veritabanı değil
+        Put("ERP_FULL_elle.bak");                               // Backup360 adı değil
+        Put("ERP_FULL_20260301-010002.7z");                     // arşiv: dokunulmaz
+        Assert.Equal(new[] { old }, BackupRunner.OrphanWorkFiles(dir, new[] { "ERP_FULL" }, now));
+        Assert.Equal(new[] { oldLog }, BackupRunner.OrphanWorkFiles(dir, new[] { "erp_log" }, now));
+        Assert.Empty(BackupRunner.OrphanWorkFiles(Path.Combine(dir, "yok"), new[] { "ERP_FULL" }, now));
+    }
+
     /// <summary>Gerçek kullanımda bulundu: geçici klasör ile yerel yedek klasörü aynı seçilince dosya kendi üzerine yazılmaya çalışılıyordu.</summary>
     [Fact]
     public async Task Temp_folder_and_local_backup_folder_can_be_the_same()

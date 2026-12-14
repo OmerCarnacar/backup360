@@ -584,6 +584,7 @@ public static class BackupRunner
     private static async Task RunPipelineAsync(ItemRun run, Func<Task> compress, CancellationToken ct)
     {
         if (run.LocalFolder != null) run.Log.Write($"Yerel yedek klasörü: {run.LocalFolder}");
+        await ExpireBeforeRunAsync(run, ct);
         var workers = Enumerable.Range(0, UploadWorkers).Select(_ => Task.Run(() => SendWorkerAsync(run, ct), CancellationToken.None)).ToArray();
         ExceptionDispatchInfo? failure = null;
         try { await compress(); }
@@ -594,6 +595,52 @@ public static class BackupRunner
         try { await Task.WhenAll(workers); }
         catch (OperationCanceledException) when (failure != null) { }
         failure?.Throw();
+    }
+
+    /// <summary>
+    /// Süresi geçen yedekleri yeni yedek alınmadan önce siler. Saklama kuralı eskiden yalnızca başarılı bir
+    /// gönderimden sonra çalışıyordu: hedef dolunca gönderim başarısız oluyor, eskiler de hiç silinmiyordu.
+    /// Kural aynıdır; her öğenin en yeni yedeği burada da silinmez. Hata işi durdurmaz.
+    /// </summary>
+    private static async Task ExpireBeforeRunAsync(ItemRun run, CancellationToken ct)
+    {
+        var job = run.Job;
+        if (job.Keep <= 0 && job.KeepDays <= 0 && !job.OnePerDay) return;
+        var deleted = 0;
+        foreach (var target in job.Targets)
+            foreach (var extension in job.Formats.Select(f => Formats.Get(f).Extension).Distinct())
+            {
+                try { deleted += await Cloud.ApplyRetentionAsync(target, run.BaseFolder, extension, job.Keep, job.KeepDays, run.Log.Write, ct, job.OnePerDay); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or System.Net.Http.HttpRequestException or TimeoutException)
+                {
+                    run.Log.Write($"  not: {target} hedefinde eski yedekler iş başında silinemedi: {e.Message}");
+                }
+            }
+        if (deleted > 0) run.Log.Write($"Saklama kuralı: süresi geçen {deleted} eski yedek, yeni yedekten önce silindi.");
+    }
+
+    /// <summary>Önceki çalışmalardan kalan ara SQL yedek dosyalarının güvenle silinebileceği en küçük yaş.</summary>
+    public static readonly TimeSpan OrphanAge = TimeSpan.FromHours(12);
+
+    /// <summary>
+    /// Zorla durdurulan ya da çöken eski çalışmalardan kalan ara SQL yedekleri ("Ad_FULL_yyyyMMdd-HHmmss.bak").
+    /// Yalnızca bu işin veritabanı adlarıyla ve türüyle eşleşen, damgası <see cref="OrphanAge"/>'den eski dosyalar
+    /// döner; o sırada çalışan başka bir işin dosyasına dokunulmaz.
+    /// </summary>
+    public static List<string> OrphanWorkFiles(string dir, IEnumerable<string> names, DateTime now)
+    {
+        var wanted = names.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var found = new List<string>();
+        if (!Directory.Exists(dir)) return found;
+        foreach (var file in Directory.EnumerateFiles(dir))
+        {
+            var m = Regex.Match(Path.GetFileName(file), @"^(?<name>.+)_(?<stamp>\d{8}-\d{6})\.(bak|trn)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!m.Success || !wanted.Contains(m.Groups["name"].Value)) continue;
+            if (!DateTime.TryParseExact(m.Groups["stamp"].Value, "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var stamp)) continue;
+            if (now - stamp >= OrphanAge) found.Add(file);
+        }
+        return found;
     }
 
     /// <summary>Bir öğeyi her formatta arşivler ve gönderim sırasına koyar.</summary>
@@ -850,9 +897,10 @@ public static class BackupRunner
             {
                 var all = await MsSql.ListAsync(job, ct);
                 var chosen = MsSql.Select(job, all).ToList();
+                var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
                 try
                 {
-                    var sizes = await MsSql.DataSizesAsync(job, ct);
+                    sizes = await MsSql.DataSizesAsync(job, ct);
                     chosen = MsSql.LargestFirst(chosen, sizes);
                     if (chosen.Count > 1) log.Write($"  Sıra büyükten küçüğe: {string.Join(", ", chosen.Take(3).Select(d => $"{d.Name} ({sizes.GetValueOrDefault(d.Name) / 1073741824.0:0.#} GB)"))}{(chosen.Count > 3 ? " ..." : "")}");
                 }
@@ -861,6 +909,24 @@ public static class BackupRunner
                     foreach (var missing in job.DbNames.Where(n => !all.Any(d => string.Equals(d.Name, n, StringComparison.OrdinalIgnoreCase))))
                         preErrors.Add($"{missing}: veritabanı sunucuda bulunamadı");
                 var dir = await MsSql.BackupFolderAsync(job, ct);
+                // Önceki çalışmalardan kalan ara yedekler diski doldurur; yenisi alınmadan önce silinir.
+                try
+                {
+                    var suffix = "_" + job.DbType.ToUpperInvariant();
+                    long freed = 0;
+                    var orphans = OrphanWorkFiles(dir, chosen.Select(d => Cloud.SafeName(d.Name) + suffix), DateTime.Now);
+                    foreach (var file in orphans)
+                    {
+                        try { var length = new FileInfo(file).Length; File.Delete(file); freed += length; log.Write($"  önceki çalışmadan kalan ara yedek silindi: {file}"); }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"  not: kalan ara yedek silinemedi: {file} ({e.Message})"); }
+                    }
+                    if (freed > 0) log.Write($"Çalışma klasöründe {freed / 1073741824.0:0.0} GB yer açıldı (yarım kalmış eski çalışmaların dosyaları).");
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write("  not: çalışma klasörü taranamadı: " + e.Message); }
+                // SQL yedeği hedefle aynı diske yazılıyorsa, yazılmadan önce o hedefte yer açılır.
+                var sameDisk = job.DeleteOldestWhenFull
+                    ? job.Targets.Where(t => Cloud.LocalRoot(t) is { } root && string.Equals(Path.GetPathRoot(Path.GetFullPath(root)), Path.GetPathRoot(Path.GetFullPath(dir)), StringComparison.OrdinalIgnoreCase)).ToList()
+                    : new List<string>();
                 if (chosen.Any(d => d.InAg)) warnings |= await CheckAlwaysOnAsync(job, log, ct);
                 var compress = false;
                 if (job.LowImpact)
@@ -896,6 +962,10 @@ public static class BackupRunner
                         log.Write($"[{db.Name}] SQL Server yedeği alınıyor ({job.DbType})...");
                         try
                         {
+                            // Tahmin: sıkıştırılmış SQL yedeği veri boyutunun yaklaşık yarısından küçüktür.
+                            if (job.DbType == "full" && sizes.GetValueOrDefault(db.Name) is > 0 and var dataBytes)
+                                foreach (var target in sameDisk)
+                                    await Cloud.MakeRoomAsync(target, baseFolder, compress ? dataBytes / 2 : dataBytes, log.Write, ct);
                             await MsSql.BackupAsync(job, db, job.DbType, decision.CopyOnly, path, progress.Percent, ct, compress);
                             if (job.LowImpact && db.Role == "SECONDARY" && await ReportRedoAsync(job, db.Name, log, ct)) restoreSkipped = true;
                             progress.Stage("sqlverify", db.Name);
