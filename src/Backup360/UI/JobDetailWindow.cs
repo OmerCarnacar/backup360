@@ -134,7 +134,26 @@ public sealed class JobDetailWindow : WUI.FluentWindow
                         Overview();
                         await Ui.Info($"\"{logJob.Name}\" işi kuruldu; {logJob.Schedule.Describe()} çalışacak. İlk log yedeği büyük olabilir; sonrakiler küçülür. Log dosyaları boşaldıktan sonra şişmiş olanları veritabanı ayrıntısındaki komutla bir kez küçültebilirsiniz.", "Log yedeği işi");
                     }
-                    void Overview() { sizes.Content = DbSizeView.Build(reports, true, Open, hasLogJob ? null : CreateLogJob); sizes.ScrollToTop(); }
+                    // Yedekleme planı: tam işin düzenlenmiş hali ile yeni fark ve log işleri. Her biri düzenleme
+                    // penceresinde açılır; kullanıcı Kaydet demeden hiçbir iş değişmez ya da kurulmaz.
+                    void ShowPlan()
+                    {
+                        var plan = BackupPlanner.Build(Db.Jobs().FirstOrDefault(x => x.Id == job.Id) ?? job, reports);
+                        async Task<bool> Apply(string kind)
+                        {
+                            var target = kind switch { "full" => plan.Full, "diff" => plan.Diff, _ => plan.Log };
+                            if (target == null) return false;
+                            var editor = new JobEditorWindow(target, await Cloud.ListTargetsAsync(), JobsPageBase.SectionOf(target)) { Owner = this };
+                            if (editor.ShowDialog() != true) return false;
+                            Db.Save(target);
+                            await TaskPlanner.ApplyAsync(target);
+                            if (kind == "log") hasLogJob = true;
+                            return true;
+                        }
+                        sizes.Content = BackupPlanView.Build(plan, Overview, Apply);
+                        sizes.ScrollToTop();
+                    }
+                    void Overview() { sizes.Content = DbSizeView.Build(reports, true, Open, hasLogJob ? null : CreateLogJob, ShowPlan); sizes.ScrollToTop(); }
                     void Open(DbReport report) { sizes.Content = DbSizeView.Detail(report, true, Overview); sizes.ScrollToTop(); }
                     Overview();
                 }

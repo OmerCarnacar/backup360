@@ -171,6 +171,27 @@ public class ScreenTests
                 Shot(view, "veritabani-boyut.png", null, 900);
                 var detail = new WUI.FluentWindow { Width = 1040, Height = 760, Content = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Detail(sample[1], animate: false, () => { }) } };
                 Shot(detail, "veritabani-ayrinti.png", null, 900);
+                // Yedekleme planı önerisi: tam + fark + log.
+                var nightly = new Job { Id = 9, Name = "Gece SQL", Mode = "database", DbEngine = "mssql", DbServer = "srv", DbAll = true, DbType = "full", DbCopyOnly = true, DbRestoreTest = true, Keep = 7, KeepDays = 3, Targets = new() { "gdrive" }, Schedule = new Schedule { Type = "daily", Time = "01:00" } };
+                var proposal = BackupPlanner.Build(nightly, sample);
+                Assert.Equal((9L, "full", false, "weekly", "Sunday", "01:00", 2, 0), (proposal.Full.Id, proposal.Full.DbType, proposal.Full.DbCopyOnly, proposal.Full.Schedule.Type, proposal.Full.Schedule.Days, proposal.Full.Schedule.Time, proposal.Full.Keep, proposal.Full.KeepDays));
+                Assert.Equal((0L, "Gece SQL Fark", "diff", false, false, BackupPlanner.DiffDays, 7), (proposal.Diff!.Id, proposal.Diff.Name, proposal.Diff.DbType, proposal.Diff.DbCopyOnly, proposal.Diff.DbRestoreTest, proposal.Diff.Schedule.Days, proposal.Diff.KeepDays));
+                Assert.Equal((0L, "Gece SQL Log", "log", false, "minutes", 15), (proposal.Log!.Id, proposal.Log.Name, proposal.Log.DbType, proposal.Log.DbAll, proposal.Log.Schedule.Type, proposal.Log.Schedule.Interval));
+                // Log yedeği yalnızca tam kurtarma modundaki veritabanları için önerilir.
+                Assert.Equal(sample.Where(r => r.Facts?.Recovery == "FULL").Select(r => r.Size.Name).OrderBy(n => n), proposal.Log.DbNames.OrderBy(n => n));
+                Assert.Contains(proposal.Advice, x => x.Database == "Satis" && !x.Log && x.Diff && x.Reason.Contains("SIMPLE"));
+                Assert.Equal(("full", true, "daily", 7), (nightly.DbType, nightly.DbCopyOnly, nightly.Schedule.Type, nightly.Keep));   // mevcut iş değişmez
+                Assert.Equal("preferred", proposal.Full.DbAgPolicy);
+                // Always On: tam ve fark birincilde alınır.
+                var agSample = sample.Select(r => r with { Facts = r.Facts! with { InAg = true } }).ToList();
+                var agPlan = BackupPlanner.Build(nightly, agSample);
+                Assert.Equal(("current", "current", "preferred"), (agPlan.Full.DbAgPolicy, agPlan.Diff!.DbAgPolicy, agPlan.Log!.DbAgPolicy));
+                Assert.Contains(agPlan.Notes, n => n.Contains("birincil replikada"));
+                // SIMPLE moddaki tek veritabanı: log işi önerilmez.
+                Assert.Null(BackupPlanner.Build(nightly, sample.Where(r => r.Facts?.Recovery == "SIMPLE").ToList()).Log);
+                var asked = new List<string>();
+                var planView = new WUI.FluentWindow { Width = 1040, Height = 760, Content = new ScrollViewer { Padding = new Thickness(24), Content = BackupPlanView.Build(agPlan, () => { }, k => { asked.Add(k); return Task.FromResult(false); }) } };
+                Shot(planView, "veritabani-plan.png", null, 900);
                 // Pano kartları: Always On ve veritabanı anlık durumu.
                 var commit = now.AddSeconds(-2);
                 var snapshot = new AgSnapshot("SRV1",

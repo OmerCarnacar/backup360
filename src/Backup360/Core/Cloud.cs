@@ -610,7 +610,7 @@ public static class Cloud
     /// Her öğe ve format için son N yedeği bırakır. Yalnızca Backup360'ın ad kalıbına uyan dosyalar
     /// silinir; "yalnızca değişenler" açıkken değişmeyen klasörün tek yedeği de böylece korunur.
     /// </summary>
-    public static Task<int> ApplyRetentionAsync(string target, string folder, string extension, int keep, int keepDays, Action<string>? log, CancellationToken ct, bool onePerDay = false)
+    public static Task<int> ApplyRetentionAsync(string target, string folder, string extension, int keep, int keepDays, Action<string>? log, CancellationToken ct, bool onePerDay = false, string? itemSuffix = null)
     {
         if (keep <= 0 && keepDays <= 0 && !onePerDay) return Task.FromResult(0);
         return UseAsync(target, async r =>
@@ -626,6 +626,8 @@ public static class Cloud
                     var (item, baseStamp) = Differential.Split(x.Match.Groups["item"].Value);
                     return (x.Path, Item: item, Stamp: x.Match.Groups["stamp"].Value, Base: baseStamp);
                 })
+                // Aynı klasöre yazan başka türde SQL işlerinin (tam, fark, log) yedeklerine bu işin kuralı uygulanmaz.
+                .Where(x => itemSuffix == null || x.Item.EndsWith(itemSuffix, StringComparison.OrdinalIgnoreCase))
                 // Tam ve fark yedekleri aynı öğenin yedekleri sayılır.
                 .GroupBy(x => x.Item, StringComparer.OrdinalIgnoreCase)
                 .SelectMany(g =>
@@ -715,7 +717,7 @@ public static class Cloud
     public static string JobFolder(Job j)
     {
         var root = j.RemoteFolder.Replace('\\', '/').Trim('/');
-        var name = SafeName(j.Name);
+        var name = SafeName(j.FolderName.Trim().Length > 0 ? j.FolderName.Trim() : j.Name);
         var last = root[(root.LastIndexOf('/') + 1)..];
         return j.Mode == "dated" && !j.UseDateFolder && string.Equals(last, name, StringComparison.OrdinalIgnoreCase) ? root : $"{root}/{name}";
     }

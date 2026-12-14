@@ -70,6 +70,8 @@ public sealed class Job
     public bool DbCopyOnly { get; set; } = true;
     public bool DbRestoreTest { get; set; }   // Yedeği geçici veritabanına geri yükleyip CHECKDB çalıştır
     public string DbBackupDir { get; set; } = "";
+    /// <summary>Hedefteki klasör adı; boşsa iş adı kullanılır. Tam, fark ve log işleri aynı klasöre yazsın diye plan tarafından doldurulur: geri yükleme zinciri aynı klasörde aranır.</summary>
+    public string FolderName { get; set; } = "";
     public string DbAgPolicy { get; set; } = "preferred";   // preferred | current
     public bool DbMultiSubnet { get; set; }
     public List<string> Excludes { get; set; } = new();

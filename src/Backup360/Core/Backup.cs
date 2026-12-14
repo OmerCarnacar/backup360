@@ -610,7 +610,7 @@ public static class BackupRunner
         foreach (var target in job.Targets)
             foreach (var extension in job.Formats.Select(f => Formats.Get(f).Extension).Distinct())
             {
-                try { deleted += await Cloud.ApplyRetentionAsync(target, run.BaseFolder, extension, job.Keep, job.KeepDays, run.Log.Write, ct, job.OnePerDay); }
+                try { deleted += await Cloud.ApplyRetentionAsync(target, run.BaseFolder, extension, job.Keep, job.KeepDays, run.Log.Write, ct, job.OnePerDay, RetentionSuffix(job)); }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or System.Net.Http.HttpRequestException or TimeoutException)
                 {
@@ -619,6 +619,9 @@ public static class BackupRunner
             }
         if (deleted > 0) run.Log.Write($"Saklama kuralı: süresi geçen {deleted} eski yedek, yeni yedekten önce silindi.");
     }
+
+    /// <summary>SQL Server işinde saklama kuralı yalnızca işin kendi türündeki yedeklere ("_FULL", "_DIFF", "_LOG") uygulanır.</summary>
+    public static string? RetentionSuffix(Job job) => job.Mode == "database" && job.DbEngine == "mssql" ? "_" + job.DbType.ToUpperInvariant() : null;
 
     /// <summary>Önceki çalışmalardan kalan ara SQL yedek dosyalarının güvenle silinebileceği en küçük yaş.</summary>
     public static readonly TimeSpan OrphanAge = TimeSpan.FromHours(12);
@@ -784,7 +787,7 @@ public static class BackupRunner
                     Db.RecordBackup(target, run.BaseFolder, relative, job.Id, job.Name, size, fingerprint);
                     run.Board.Show(p.Label, "retention");
                     await run.Retention.WaitAsync(ct);
-                    try { await Cloud.ApplyRetentionAsync(target, run.BaseFolder, p.Format.Extension, job.Keep, job.KeepDays, log.Write, ct, job.OnePerDay); }
+                    try { await Cloud.ApplyRetentionAsync(target, run.BaseFolder, p.Format.Extension, job.Keep, job.KeepDays, log.Write, ct, job.OnePerDay, RetentionSuffix(job)); }
                     finally { run.Retention.Release(); }
                 }
                 run.AddBytes(size);

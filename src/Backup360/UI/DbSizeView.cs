@@ -28,7 +28,7 @@ public static class DbSizeView
 
     // ---- genel görünüm
 
-    public static FrameworkElement Build(IReadOnlyList<DbReport> reports, bool animate = true, Action<DbReport>? open = null, Action? createLogJob = null)
+    public static FrameworkElement Build(IReadOnlyList<DbReport> reports, bool animate = true, Action<DbReport>? open = null, Action? createLogJob = null, Action? plan = null)
     {
         var root = new StackPanel();
         if (reports.Count == 0)
@@ -41,7 +41,19 @@ public static class DbSizeView
         var growing = list.Where(d => d.DailyGrowth != null).ToList();
         var summary = $"{list.Count} veritabanı  ·  Veri {Fmt.Size(list.Sum(d => d.DataBytes))}  ·  Log {Fmt.Size(list.Sum(d => d.LogBytes))}";
         if (growing.Count > 0) summary += $"  ·  Günde yaklaşık {Signed(growing.Sum(d => d.DailyGrowth!.Value))}";
-        root.Children.Add(new TextBlock { Text = summary, FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 0, 0, 6) });
+        var top = new Grid { Margin = new Thickness(2, 0, 0, 6) };
+        top.ColumnDefinitions.Add(new ColumnDefinition());
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.Children.Add(new TextBlock { Text = summary, FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        if (plan != null)
+        {
+            // Tam + fark + log düzeni: veritabanlarına göre öneri ve hazır işler.
+            var planButton = new WUI.Button { Content = "Yedekleme planı öner (tam + fark + log)", Padding = new Thickness(12, 5, 12, 5) };
+            planButton.Click += (_, _) => plan();
+            Grid.SetColumn(planButton, 1);
+            top.Children.Add(planButton);
+        }
+        root.Children.Add(top);
 
         var findings = reports.SelectMany(r => r.Findings.Select(f => (Report: r, Finding: f))).OrderBy(x => x.Finding.Priority).ThenBy(x => x.Report.Size.Name, StringComparer.OrdinalIgnoreCase).ToList();
         var todo = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 0, 0, 8) };

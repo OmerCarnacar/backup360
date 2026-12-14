@@ -106,6 +106,38 @@ public class DifferentialTests
         Assert.DoesNotContain("_FARK-", await NextAsync("55555"));
     }
 
+    /// <summary>Tam, fark ve log işleri aynı klasöre yazar; her işin saklama kuralı yalnızca kendi türüne dokunur.</summary>
+    [Fact]
+    public async Task Sql_jobs_sharing_a_folder_only_expire_their_own_backup_type()
+    {
+        using var s = new Sandbox();
+        var root = Directory.CreateDirectory(Path.Combine(s.Cloud1, "plan")).FullName;
+        string Stamp(int hoursAgo) => DateTime.Now.AddHours(-hoursAgo).ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        string Put(string name) { var p = Path.Combine(root, name); File.WriteAllText(p, "x"); return p; }
+        var full3 = Put($"ERP_FULL_{Stamp(72)}.7z");
+        var full2 = Put($"ERP_FULL_{Stamp(48)}.7z");
+        var full1 = Put($"ERP_FULL_{Stamp(24)}.7z");
+        var diff = Put($"ERP_DIFF_{Stamp(12)}.7z");
+        var logs = Enumerable.Range(1, 5).Select(h => Put($"ERP_LOG_{Stamp(h)}.7z")).ToList();
+
+        var fullJob = new Job { Name = "Gece", Mode = "database", DbEngine = "mssql", DbType = "full" };
+        var logJob = new Job { Name = "Gece Log", FolderName = "Gece", Mode = "database", DbEngine = "mssql", DbType = "log", RemoteFolder = "Yedek" };
+        Assert.Equal(("_FULL", "_LOG"), (BackupRunner.RetentionSuffix(fullJob), BackupRunner.RetentionSuffix(logJob)));
+        Assert.Null(BackupRunner.RetentionSuffix(new Job { Mode = "dated" }));
+        Assert.Equal("Yedek/Gece", Cloud.JobFolder(logJob));   // log işi tam yedek işinin klasörüne yazar
+
+        // Tam yedek işi: son 2 tam yedek. Fark ve log yedeklerine dokunmaz.
+        Assert.Equal(1, await Cloud.ApplyRetentionAsync("gdrive", "plan", "7z", 2, 0, null, default, false, "_FULL"));
+        Assert.False(File.Exists(full3));
+        Assert.True(File.Exists(full2) && File.Exists(full1) && File.Exists(diff));
+        Assert.All(logs, l => Assert.True(File.Exists(l)));
+
+        // Log işi: son 3 log. Tam ve fark yedeklerine dokunmaz.
+        Assert.Equal(2, await Cloud.ApplyRetentionAsync("gdrive", "plan", "7z", 3, 0, null, default, false, "_LOG"));
+        Assert.Equal(3, logs.Count(File.Exists));
+        Assert.True(File.Exists(full2) && File.Exists(full1) && File.Exists(diff));
+    }
+
     [Fact]
     public async Task Full_target_frees_room_by_deleting_oldest_backups_but_keeps_newest_of_each_item()
     {
