@@ -1,3 +1,13 @@
+## 2026.12.14.1634
+
+### Eklendi
+- SQL işinin "Veritabanları" sekmesinde "Yedekleme planı öner (tam + fark + log)": veritabanlarını kurtarma moduna ve Always On üyeliğine göre inceler, her biri için düzen ve nedenini gösterir. Üç adım düğmesi hazır doldurulmuş iş pencerelerini açar: tam yedek haftada bir, fark yedeği diğer günler, tam kurtarma modundakiler için 15 dakikada bir log. Kaydetmeden hiçbir iş değişmez ya da kurulmaz
+- Tam, fark ve log işleri aynı hedef klasöre yazar; geri yüklemede tam + fark + log zinciri kendiliğinden birleşir
+- Always On: plan, tam ve fark işlerini bağlanılan (birincil) replikada alınacak şekilde ayarlar; log yedeği her replikada alınabilir
+
+### Değişti
+- SQL Server işlerinde saklama kuralı artık yalnızca işin kendi türündeki yedeklere (tam, fark ya da log) uygulanır. Aynı klasöre yazan başka türde bir işin yedeklerine dokunmaz
+
 ## 2026.12.14.1541
 
 ### Düzeltildi
