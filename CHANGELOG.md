@@ -1,3 +1,8 @@
+## 2026.12.14.1729
+
+### Düzeltildi
+- İş ayrıntısı penceresinde "Adım adım" listesi, yedek sürerken artık 3 saniyede bir baştan çizilmiyor. Ekran titremiyor; açtığınız öğeler açık, kaydırma konumu yerinde kalıyor. Yalnızca yeni adım gelen öğe yenileniyor, süren öğede süre yazıları yerinde güncelleniyor
+
 ## 2026.12.14.1634
 
 ### Eklendi
