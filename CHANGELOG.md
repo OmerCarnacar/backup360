@@ -1,3 +1,10 @@
+## 2026.12.14.1541
+
+### Düzeltildi
+- Hedef disk dolunca eski yedekler hiç silinmiyordu: saklama kuralı yalnızca başarılı gönderimden sonra çalıştığı için dolu disk kendi kendine boşalmıyor, her gece bütün yedekler başarısız oluyordu. Süresi geçen yedekler artık yeni yedek alınmadan önce silinir; her öğenin en yeni yedeği yine korunur
+- Zorla durdurulan ya da çöken çalışmalardan kalan ara SQL yedek dosyaları (.bak, .trn) çalışma klasöründe kalıp diski dolduruyordu. Artık iş başında silinir; yalnızca bu işin veritabanlarına ait ve 12 saatten eski dosyalara dokunulur
+- "Hedef diskte yer kalmazsa en eski yedekleri sırayla sil" seçeneği yalnızca gönderimden önce çalışıyordu. SQL yedeği hedefle aynı diske yazılıyorsa artık yedek yazılmadan önce de yer açılır
+
 ## 2026.12.11.1113
 
 ### Eklendi
