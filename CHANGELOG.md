@@ -1,3 +1,13 @@
+## 2026.12.15.1501
+
+### Eklendi
+- Ayarlar → Tema listesinde yeni seçenek: "Antrasit". Antrasit zemin, koyu gri paneller, bal sarısı vurgu ve krem metin. Koyu ve Açık temalar değişmedi
+
+### Düzeltildi
+- Büyük yedekler disk ya da ağ paylaşımına gönderildikten sonra "gönderiliyor" adımında takılmış gibi görünüyordu. O sırada hedefteki kopya baştan sona geri okunup karşılaştırılıyor; bu artık ayrı bir adım olarak yazılıyor ve yüzdesi kartta ilerliyor
+- Durdur, hedefteki kopya denetlenirken de hemen çalışıyor; önceden okumanın bitmesi bekleniyordu
+- Gönderimden sonra yerel dosya gereksiz yere ikinci kez okunmuyor; parmak izi daha büyük parçalarla okunarak hesaplanıyor
+
 ## 2026.12.14.1729
 
 ### Düzeltildi
