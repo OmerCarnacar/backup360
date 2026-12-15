@@ -756,7 +756,7 @@ public static class BackupRunner
                     (file, keepLocal) = (kept, true);
                 }
 
-                var fingerprint = await Task.Run(() => BackupAudit.Md5Of(file), ct);
+                var fingerprint = await Task.Run(() => BackupAudit.Md5Of(file, null, ct), ct);
                 var name = Path.GetFileName(file);
                 var relative = p.Item.DateFolder == null ? name : $"{p.Item.DateFolder}/{name}";
                 foreach (var target in job.Targets)
@@ -778,7 +778,12 @@ public static class BackupRunner
                             }
                             finally { run.Retention.Release(); }
                         }
-                        await Cloud.UploadAsync(file, target, folder, log.Write, s => run.Board.Report(p.Label, s), ct);
+                        await Cloud.UploadAsync(file, target, folder, log.Write, s => run.Board.Report(p.Label, s), ct, fingerprint, percent =>
+                        {
+                            // Kopya bitti; hedefteki dosya geri okunuyor. Adım listesinde ayrı görünür, "gönderiliyor"da takılmış sanılmaz.
+                            if (percent < 0) log.Write($"[{p.Label}] gönderildi, hedefteki kopya okunup karşılaştırılıyor...");
+                            run.Board.Show(p.Label, "check", percent);
+                        });
                     }
                     finally
                     {

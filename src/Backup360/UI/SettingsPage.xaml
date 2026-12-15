@@ -13,6 +13,7 @@
                     <ComboBox x:Name="ThemeBox" Width="180" SelectionChanged="Theme_Changed">
                         <ComboBoxItem Content="Koyu" />
                         <ComboBoxItem Content="Açık" />
+                        <ComboBoxItem Content="Antrasit" />
                     </ComboBox>
                 </StackPanel>
                 <StackPanel>

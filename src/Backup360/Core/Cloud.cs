@@ -502,8 +502,13 @@ public static class Cloud
         return UseAsync(target, async r => { await r.MkdirAsync(Remote.Clean(path), ct); return 0; }, ct);
     }
 
-    /// <summary>Dosyayı yükler; hedefteki kopyanın boyutunu ve (sağlayıcı veriyorsa) özet değerini karşılaştırır.</summary>
-    public static Task UploadAsync(string localFile, string target, string folder, Action<string>? log, Action<TransferStats>? stats, CancellationToken ct) => UseAsync(target, async r =>
+    /// <summary>
+    /// Dosyayı yükler; hedefteki kopyanın boyutunu ve (sağlayıcı veriyorsa) özet değerini karşılaştırır. Disk ve ağ
+    /// paylaşımında kopya geri okunur: büyük dosyada uzun sürer, ilerlemesi <paramref name="checking"/> ile bildirilir.
+    /// <paramref name="md5"/> yerel dosyanın bilinen parmak izidir; verilirse yerel dosya yeniden okunmaz.
+    /// </summary>
+    public static Task UploadAsync(string localFile, string target, string folder, Action<string>? log, Action<TransferStats>? stats, CancellationToken ct,
+        string? md5 = null, Action<int>? checking = null) => UseAsync(target, async r =>
     {
         var name = Path.GetFileName(localFile);
         var path = Remote.Join(folder, name);
@@ -513,9 +518,16 @@ public static class Cloud
         await RetryAsync(() => r.UploadAsync(localFile, path, progress, ct), ct);
         meter.Done(name, size);
 
-        var info = await r.StatAsync(path, true, ct);
+        var disk = r as LocalRemote;
+        var info = await r.StatAsync(path, disk == null, ct);
         if (info == null || info.Size != size) throw new IOException("yüklenen dosya doğrulanamadı: hedefteki boyut farklı.");
-        if (info.Md5.Length > 0 && !string.Equals(info.Md5, await Task.Run(() => BackupAudit.Md5Of(localFile), ct), StringComparison.OrdinalIgnoreCase))
+        var stored = info.Md5;
+        if (disk != null)
+        {
+            checking?.Invoke(-1);
+            stored = await disk.Md5Async(path, checking, ct);
+        }
+        if (stored.Length > 0 && !string.Equals(stored, md5 ?? await Task.Run(() => BackupAudit.Md5Of(localFile, null, ct), ct), StringComparison.OrdinalIgnoreCase))
             throw new IOException("yüklenen dosya doğrulanamadı: hedefteki parmak izi farklı.");
         log?.Invoke($"  Yeni: {name}");
         return 0;

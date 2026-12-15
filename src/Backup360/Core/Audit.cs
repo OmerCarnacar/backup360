@@ -18,10 +18,31 @@ public static class BackupAudit
 
     private static readonly Regex Stamped = new(@"^(?<item>.+)_(?<stamp>\d{8}-\d{6})\.(?<ext>[A-Za-z0-9.]+)$", RegexOptions.Compiled);
 
-    public static string Md5Of(string file)
+    /// <summary>
+    /// Dosyanın parmak izi. Büyük parçalarla sırayla okunur (ağ diskinde küçük parçalı okuma çok yavaştır);
+    /// ilerlemeyi bildirir ve iptal edilince okumayı hemen bırakır.
+    /// </summary>
+    public static string Md5Of(string file, Action<int>? percent = null, CancellationToken ct = default)
     {
-        using var s = File.OpenRead(file);
-        return Convert.ToHexStringLower(MD5.HashData(s));
+        using var s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
+        using var md5 = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+        var buffer = new byte[4 << 20];
+        var total = s.Length;
+        long done = 0;
+        var shown = -1;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var read = s.Read(buffer);
+            if (read == 0) break;
+            md5.AppendData(buffer, 0, read);
+            done += read;
+            var now = total > 0 ? (int)Math.Min(100, done * 100 / total) : 100;
+            if (now == shown) continue;
+            shown = now;
+            percent?.Invoke(now);
+        }
+        return Convert.ToHexStringLower(md5.GetHashAndReset());
     }
 
     private static string BaseOf(Job j) => Cloud.JobFolder(j);

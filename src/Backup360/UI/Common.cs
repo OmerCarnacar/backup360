@@ -24,20 +24,124 @@ public static class ThemeService
         ("pembe", "Pembe", Color.FromRgb(219, 39, 119)),
     };
 
-    public static bool IsDark => Db.GetSetting("theme") != "light";
+    /// <summary>Tema anahtarları: "dark" (Koyu), "light" (Açık), "antrasit" (antrasit zemin, bal sarısı vurgu).</summary>
+    public static readonly (string Key, string Label)[] Themes = { ("dark", "Koyu"), ("light", "Açık"), ("antrasit", "Antrasit") };
+
+    public static string Mode => Db.GetSetting("theme") is { } t && Themes.Any(x => x.Key == t) ? t : "dark";
+    public static bool IsDark => Mode != "light";
+    public static bool IsAntrasit => Mode == "antrasit";
     public static string AccentKey => Db.GetSetting("accent") ?? "indigo";
+
+    /// <summary>Antrasit tema: zemin, paneller, metin ve vurgu renkleri sabittir.</summary>
+    public static readonly Color AntrasitBackground = Color.FromRgb(0x1B, 0x1D, 0x1F),
+        AntrasitPanel = Color.FromRgb(0x25, 0x28, 0x2B),
+        AntrasitAccent = Color.FromRgb(0xF5, 0xB9, 0x42),
+        AntrasitText = Color.FromRgb(0xF7, 0xF4, 0xEB);
+
+    /// <summary>Antrasit temada kütüphanenin koyu tema renklerinin üzerine yazılan renkler.</summary>
+    public static IReadOnlyDictionary<string, Color> AntrasitColors { get; } = new Dictionary<string, Color>
+    {
+        ["ApplicationBackgroundColor"] = AntrasitBackground,
+        ["SolidBackgroundFillColorBase"] = AntrasitBackground,
+        ["SolidBackgroundFillColorBaseAlt"] = Color.FromRgb(0x15, 0x17, 0x18),
+        ["SolidBackgroundFillColorSecondary"] = AntrasitPanel,
+        ["SolidBackgroundFillColorTertiary"] = Color.FromRgb(0x2E, 0x32, 0x36),
+        ["SolidBackgroundFillColorQuarternary"] = Color.FromRgb(0x34, 0x38, 0x3C),
+        ["CardBackgroundFillColorDefault"] = AntrasitPanel,
+        ["CardBackgroundFillColorSecondary"] = Color.FromRgb(0x22, 0x25, 0x28),
+        ["LayerFillColorDefault"] = Color.FromRgb(0x21, 0x23, 0x26),
+        ["LayerFillColorAlt"] = AntrasitPanel,
+        ["LayerOnMicaBaseAltFillColorDefault"] = AntrasitPanel,
+        ["LayerOnMicaBaseAltFillColorSecondary"] = Color.FromRgb(0x2E, 0x32, 0x36),
+        ["ControlFillColorDefault"] = Color.FromRgb(0x2E, 0x32, 0x36),
+        ["ControlFillColorSecondary"] = Color.FromRgb(0x35, 0x39, 0x3D),
+        ["ControlFillColorTertiary"] = Color.FromRgb(0x29, 0x2C, 0x2F),
+        ["ControlFillColorInputActive"] = Color.FromRgb(0x1F, 0x22, 0x24),
+        ["ControlSolidFillColorDefault"] = Color.FromRgb(0x2E, 0x32, 0x36),
+        ["SubtleFillColorSecondary"] = Color.FromRgb(0x2C, 0x2F, 0x32),
+        ["SubtleFillColorTertiary"] = AntrasitPanel,
+        ["CardStrokeColorDefault"] = Color.FromRgb(0x33, 0x37, 0x3B),
+        ["CardStrokeColorDefaultSolid"] = Color.FromRgb(0x33, 0x37, 0x3B),
+        ["ControlStrokeColorDefault"] = Color.FromRgb(0x3A, 0x3E, 0x42),
+        ["ControlStrokeColorSecondary"] = Color.FromRgb(0x46, 0x4A, 0x4E),
+        ["ControlStrongStrokeColorDefault"] = Color.FromRgb(0x5A, 0x5E, 0x62),
+        ["DividerStrokeColorDefault"] = Color.FromRgb(0x33, 0x37, 0x3B),
+        ["SurfaceStrokeColorDefault"] = Color.FromRgb(0x33, 0x37, 0x3B),
+        ["TextFillColorPrimary"] = AntrasitText,
+        ["TextFillColorSecondary"] = Color.FromRgb(0xC9, 0xC5, 0xBA),
+        ["TextFillColorTertiary"] = Color.FromRgb(0x9E, 0x9B, 0x93),
+        ["TextFillColorDisabled"] = Color.FromRgb(0x6E, 0x6C, 0x68),
+    };
+
+    private static bool _hooked;
 
     public static void Apply()
     {
         var theme = IsDark ? ApplicationTheme.Dark : ApplicationTheme.Light;
         ApplicationThemeManager.Apply(theme, WUI.WindowBackdropType.Mica, false);
-        var color = Accents.FirstOrDefault(a => a.Key == AccentKey, Accents[0]).Color;
+        var color = IsAntrasit ? AntrasitAccent : Accents.FirstOrDefault(a => a.Key == AccentKey, Accents[0]).Color;
         ApplicationAccentColorManager.Apply(color, theme);
+
+        // Uygulama düzeyindeki kaynaklar tema sözlüğünden önce gelir: antrasit renkler buraya yazılır,
+        // başka temaya geçince silinir ve kütüphanenin renkleri geri gelir.
+        if (Application.Current is not { } app) return;
+        foreach (var (key, c) in AntrasitColors)
+        {
+            app.Resources.Remove(key);
+            app.Resources.Remove(key + "Brush");
+            if (!IsAntrasit) continue;
+            app.Resources[key] = c;
+            var brush = new SolidColorBrush(c);
+            brush.Freeze();
+            app.Resources[key + "Brush"] = brush;
+        }
+        // Zemin fırçasının adı rengin adından türemez (ApplicationBackgroundBrush).
+        app.Resources.Remove("ApplicationBackgroundBrush");
+        if (IsAntrasit)
+        {
+            var bg = new SolidColorBrush(AntrasitBackground);
+            bg.Freeze();
+            app.Resources["ApplicationBackgroundBrush"] = bg;
+        }
+        app.Resources.Remove("TextOnAccentFillColorPrimaryBrush");
+        app.Resources.Remove("TextOnAccentFillColorPrimary");
+        if (IsAntrasit)
+        {
+            // Bal sarısı açık bir renk: üzerindeki yazı koyu olur.
+            app.Resources["TextOnAccentFillColorPrimary"] = AntrasitBackground;
+            app.Resources["TextOnAccentFillColorPrimaryBrush"] = new SolidColorBrush(AntrasitBackground);
+        }
+
+        // Mica, Windows'un kendi rengini gösterir; antrasit temada pencereler düz antrasit zemin kullanır.
+        if (!_hooked)
+        {
+            _hooked = true;
+            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) => Backdrop(sender as Window)));
+        }
+        foreach (Window w in app.Windows) Backdrop(w);
     }
 
-    public static void Set(bool dark, string accent)
+    private static readonly HashSet<Window> Painted = new();
+
+    /// <summary>
+    /// Mica, Windows'un kendi rengini gösterir. Antrasit temada pencerenin zemini opak antrasit boyanır ve Mica'yı örter.
+    /// Pencere açıkken arka plan türü değiştirilmez (kütüphane bu durumda hata veriyor); yalnızca zemin boyanır.
+    /// </summary>
+    private static void Backdrop(Window? window)
     {
-        Db.SetSetting("theme", dark ? "dark" : "light");
+        if (window is not WUI.FluentWindow w) return;
+        if (IsAntrasit)
+        {
+            w.SetResourceReference(Control.BackgroundProperty, "ApplicationBackgroundBrush");
+            if (Painted.Add(w)) w.Closed += (_, _) => Painted.Remove(w);
+        }
+        else if (Painted.Remove(w))
+            w.Background = Brushes.Transparent;
+    }
+
+    public static void Set(string mode, string accent)
+    {
+        Db.SetSetting("theme", Themes.Any(t => t.Key == mode) ? mode : "dark");
         Db.SetSetting("accent", accent);
         Apply();
     }
@@ -128,7 +232,7 @@ public sealed class LiveCardVm(ICommand? stop = null) : Observable
 {
     private static readonly Dictionary<string, string> Stages = new()
     {
-        ["scan"] = "Karşılaştırılıyor", ["archive"] = "Sıkıştırılıyor", ["verify"] = "Arşiv doğrulanıyor", ["upload"] = "Aktarılıyor",
+        ["scan"] = "Karşılaştırılıyor", ["archive"] = "Sıkıştırılıyor", ["verify"] = "Arşiv doğrulanıyor", ["upload"] = "Aktarılıyor", ["check"] = "Hedefteki kopya doğrulanıyor",
         ["retention"] = "Eski yedekler temizleniyor", ["sqlbackup"] = "Veritabanı yedekleniyor", ["sqlverify"] = "Yedek doğrulanıyor", ["sqlrestore"] = "Geri yükleme sınavı ve CHECKDB", ["move"] = "Taşınıyor",
     };
 

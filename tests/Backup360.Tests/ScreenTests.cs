@@ -278,6 +278,16 @@ public class ScreenTests
         }
         File.Delete(liveFile);
         Shot(new MainWindow("admin"), "pano-genel.png", () => { }, 3000);
+        // Antrasit tema: zemin ve metin renkleri tema sözlüğünün üzerine yazılır, başka temaya geçince geri gelir.
+        ThemeService.Set("antrasit", ThemeService.AccentKey);
+        if (Application.Current.TryFindResource("ApplicationBackgroundBrush") is not SolidColorBrush { Color: var bg } || bg != ThemeService.AntrasitBackground)
+            Errors.Add("Antrasit temada zemin rengi uygulanmadı");
+        if (Application.Current.TryFindResource("TextFillColorPrimaryBrush") is not SolidColorBrush { Color: var ink } || ink != ThemeService.AntrasitText)
+            Errors.Add("Antrasit temada metin rengi uygulanmadı");
+        Shot(new MainWindow("admin"), "pano-antrasit.png", () => { }, 3000);
+        ThemeService.Set("dark", ThemeService.AccentKey);
+        if (Application.Current.TryFindResource("ApplicationBackgroundBrush") is SolidColorBrush { Color: var back } && back == ThemeService.AntrasitBackground)
+            Errors.Add("Koyu temaya dönünce antrasit zemin kaldı");
         Page(typeof(ExplorerPage), "gezgin.png");
         foreach (var (name, type) in new[] { ("Sirket-Drive", "drive"), ("OneDrive", "onedrive"), ("Dropbox", "dropbox"), ("Kova", "s3") })
             TargetStore.Save(new TargetDefinition { Name = name, Type = type });

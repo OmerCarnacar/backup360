@@ -194,7 +194,7 @@ public sealed class ActivityView : UserControl
     private void BuildStages(LiveState s)
     {
         var nodes = Pipelines.GetValueOrDefault(s.Mode) ?? Pipelines["archive"];
-        var active = Math.Max(0, Array.FindIndex(nodes, n => n.Stage == s.Stage));
+        var active = Math.Max(0, Array.FindIndex(nodes, n => n.Stage == (s.Stage == "check" ? "upload" : s.Stage)));
         var accent = TryFindResource("AccentFillColorDefaultBrush") as Brush ?? Fmt.Indigo;
         _stages.Children.Clear();
         for (var i = 0; i < nodes.Length; i++)

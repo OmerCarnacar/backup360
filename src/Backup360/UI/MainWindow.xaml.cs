@@ -4,7 +4,9 @@ namespace Backup360.UI;
 
 public partial class MainWindow
 {
-    private static readonly System.Windows.Media.Brush SelectedBrush = Fmt.Brush(234, 88, 12);
+    // Seçili menü öğesi: antrasit temada bal sarısı zemin üzerinde koyu yazı, diğer temalarda turuncu üzerinde beyaz.
+    private static System.Windows.Media.Brush SelectedBrush => ThemeService.IsAntrasit ? Fmt.Brush(0xF5, 0xB9, 0x42) : Fmt.Brush(234, 88, 12);
+    private static System.Windows.Media.Brush SelectedText => ThemeService.IsAntrasit ? Fmt.Brush(0x1B, 0x1D, 0x1F) : System.Windows.Media.Brushes.White;
 
     private static IEnumerable<System.Windows.DependencyObject> Tree(System.Windows.DependencyObject root)
     {
@@ -32,7 +34,7 @@ public partial class MainWindow
             }
             foreach (var text in parts.OfType<System.Windows.Controls.TextBlock>().Where(t => t.Parent is not System.Windows.Controls.Border))
             {
-                if (item.IsActive) text.Foreground = System.Windows.Media.Brushes.White;
+                if (item.IsActive) text.Foreground = SelectedText;
                 else text.ClearValue(System.Windows.Controls.TextBlock.ForegroundProperty);
             }
         }

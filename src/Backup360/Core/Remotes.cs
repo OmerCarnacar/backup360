@@ -218,6 +218,10 @@ public sealed class ProgressContent(byte[] buffer, int count, Action<long>? prog
 /// <summary>Yerel klasör, ağ yolu (UNC) ve SMB paylaşımı.</summary>
 public sealed class LocalRemote(string root) : Remote
 {
+    /// <summary>Hedefteki dosyanın parmak izi; dosya baştan sona geri okunur.</summary>
+    public Task<string> Md5Async(string path, Action<int>? percent, CancellationToken ct) =>
+        Task.Run(() => BackupAudit.Md5Of(Full(path), percent, ct), ct);
+
     private string Full(string path)
     {
         var clean = Clean(path);
@@ -245,8 +249,8 @@ public sealed class LocalRemote(string root) : Remote
     [DllImport("mpr.dll", CharSet = CharSet.Unicode)]
     private static extern int WNetAddConnection2(ref NetResource resource, string? password, string? user, int flags);
 
-    private static RemoteItem Map(FileSystemInfo e, string path, bool hash) => e is FileInfo f
-        ? new RemoteItem(path, f.Length, false, f.LastWriteTimeUtc, hash ? BackupAudit.Md5Of(f.FullName) : "")
+    private static RemoteItem Map(FileSystemInfo e, string path, bool hash, CancellationToken ct = default) => e is FileInfo f
+        ? new RemoteItem(path, f.Length, false, f.LastWriteTimeUtc, hash ? BackupAudit.Md5Of(f.FullName, null, ct) : "")
         : new RemoteItem(path, 0, true, e.LastWriteTimeUtc, "");
 
     public override Task<List<RemoteItem>> ListAsync(string path, CancellationToken ct) => Task.Run(() =>
@@ -264,7 +268,7 @@ public sealed class LocalRemote(string root) : Remote
             foreach (var e in dir.EnumerateFileSystemInfos())
             {
                 ct.ThrowIfCancellationRequested();
-                result.Add(Map(e, prefix + e.Name, hashes));
+                result.Add(Map(e, prefix + e.Name, hashes, ct));
                 if (e is DirectoryInfo sub && depth < maxDepth) Walk(sub, prefix + e.Name + "/", depth + 1);
             }
         }
@@ -277,7 +281,7 @@ public sealed class LocalRemote(string root) : Remote
     {
         var full = Full(path);
         var name = Split(path).Name;
-        if (File.Exists(full)) return Map(new FileInfo(full), name, hash);
+        if (File.Exists(full)) return Map(new FileInfo(full), name, hash, ct);
         return Directory.Exists(full) ? Map(new DirectoryInfo(full), name, false) : null;
     }, ct);
 

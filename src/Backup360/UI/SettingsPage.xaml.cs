@@ -20,7 +20,7 @@ public partial class SettingsPage
         foreach (var (key, label, color) in ThemeService.Accents)
         {
             var dot = new Button { Width = 34, Height = 34, Margin = new Thickness(0, 0, 8, 0), ToolTip = label, Padding = new Thickness(0), Background = Brushes.Transparent, BorderThickness = new Thickness(0), Content = new Ellipse { Width = 24, Height = 24, Fill = new SolidColorBrush(color) } };
-            dot.Click += (_, _) => ThemeService.Set(ThemeBox.SelectedIndex == 0, key);
+            dot.Click += (_, _) => ThemeService.Set(ThemeService.Mode, key);
             AccentRow.Children.Add(dot);
         }
     }
@@ -80,7 +80,8 @@ public partial class SettingsPage
     {
         ShowLogon();
         _loading = true;
-        ThemeBox.SelectedIndex = ThemeService.IsDark ? 0 : 1;
+        ThemeBox.SelectedIndex = Array.FindIndex(ThemeService.Themes, t => t.Key == ThemeService.Mode);
+        AccentRow.IsEnabled = !ThemeService.IsAntrasit;
         _loading = false;
 
         WorkDir.Text = WorkFolder.Chosen ?? "";
@@ -108,7 +109,10 @@ public partial class SettingsPage
 
     private void Theme_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (!_loading) ThemeService.Set(ThemeBox.SelectedIndex == 0, ThemeService.AccentKey);
+        if (_loading || ThemeBox.SelectedIndex < 0) return;
+        ThemeService.Set(ThemeService.Themes[ThemeBox.SelectedIndex].Key, ThemeService.AccentKey);
+        // Antrasit temanın vurgusu sabittir (bal sarısı).
+        AccentRow.IsEnabled = !ThemeService.IsAntrasit;
     }
 
     private void SaveGuard_Click(object sender, RoutedEventArgs e) => Ui.Guard(async () =>

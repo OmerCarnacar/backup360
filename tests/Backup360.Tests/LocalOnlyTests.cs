@@ -6,6 +6,29 @@ namespace Backup360.Tests;
 /// <summary>Buluta göndermeden yalnızca yerel klasöre yedekleme ve ikisinin birlikte kullanımı.</summary>
 public class LocalOnlyTests
 {
+    [Fact]
+    public async Task Copy_on_disk_is_read_back_with_progress_and_can_be_canceled()
+    {
+        using var s = new Sandbox();
+        var file = Path.Combine(s.Root, "Muhasebe_FULL_20261215-010000.7z");
+        File.WriteAllBytes(file, System.Security.Cryptography.RandomNumberGenerator.GetBytes(9_000_000));
+        var md5 = BackupAudit.Md5Of(file);
+        Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.MD5.HashData(File.ReadAllBytes(file))), md5);
+
+        var seen = new List<int>();
+        await Cloud.UploadAsync(file, s.Cloud1, "Is", null, null, default, md5, seen.Add);
+        Assert.Equal(-1, seen[0]);      // denetim başladı
+        Assert.Equal(100, seen[^1]);    // sonuna kadar okundu
+
+        // Hedefteki kopya beklenenden farklıysa yedek başarılı sayılmaz.
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => Cloud.UploadAsync(file, s.Cloud1, "Is", null, null, default, new string('0', 32)));
+        Assert.Contains("parmak izi", error.Message);
+
+        // Durdur, geri okuma sürerken de hemen çalışır.
+        using var cts = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Cloud.UploadAsync(file, s.Cloud1, "Is", null, null, cts.Token, md5, p => { if (p >= 0) cts.Cancel(); }));
+    }
+
     private static string[] Rel(string dir) =>
         Directory.Exists(dir) ? Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(dir, f).Replace('\\', '/')).OrderBy(f => f, StringComparer.Ordinal).ToArray() : Array.Empty<string>();
 
