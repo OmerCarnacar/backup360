@@ -1,3 +1,8 @@
+## 2026.12.16.1332
+
+### Eklendi
+- Veritabanları sekmesinde "Yenile" düğmesi ve son okuma saati: boyutlar, log dolulukları, yapılması gerekenler ve toplu komutlar pencere kapatılmadan sunucudan yeniden okunuyor. Açık ayrıntı ve kaydırma konumu korunuyor; sunucuya ulaşılamazsa nedeni yazıyor ve eski bilgi ekranda kalıyor
+
 ## 2026.12.16.1101
 
 ### Eklendi
