@@ -1,3 +1,10 @@
+## 2026.12.16.0811
+
+### Düzeltildi
+- Sıkıştırma ve arşiv doğrulama artık her işte düşük öncelikle çalışıyor: SQL Server ya da başka bir program işlemci istediğinde yedekleme geri çekiliyor. Önceden bu yalnızca düşük etki modunda geçerliydi
+- Düşük etki modu arşiv doğrulamasını da sınırlıyor (çekirdeklerin sekizde biri). Önceden yalnızca sıkıştırma sınırlanıyor, aynı anda süren doğrulama bütün çekirdekleri kullanabiliyordu
+- "Aşırı CPU kullanımı" ve "normale döndü" satırları günlüğü doldurmuyor; her kaynak için çalışma başına bir kez yazılıyor. Ortalama ve en yüksek değerler çalışma sonundaki özette
+
 ## 2026.12.15.1501
 
 ### Eklendi
