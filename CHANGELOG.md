@@ -1,3 +1,11 @@
+## 2026.12.16.1343
+
+### Eklendi
+- Hedef disk 7 gün içinde dolacaksa Sorunlar'a önceden uyarı düşüyor ve e-posta bildirimi açıksa e-posta gidiyor. Uyarı, diskin dolmaması için en çok kaç günlük yedek saklanabileceğini de söylüyor
+
+### Düzeltildi
+- Disk doluluk tahmini saklama kuralını hesaba katıyor: silinecek eski yedekler düşülüyor, aynı diske yazan bütün zamanlanmış işler birlikte sayılıyor ve en dolu anda ne kadar yer kalacağı yazıyor. Önceden eski yedeklerin hiç silinmediği varsayılıyor, dolmayacak disk için de "3 gün sonra dolar" deniyordu
+
 ## 2026.12.16.1332
 
 ### Eklendi
