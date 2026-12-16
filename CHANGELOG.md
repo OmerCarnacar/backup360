@@ -1,3 +1,11 @@
+## 2026.12.16.1101
+
+### Eklendi
+- Veritabanları sekmesinde "Komutların tümü" alanı: bütün veritabanlarının düzeltme komutları türüne göre (ayar düzeltmeleri, log küçültme, CHECKDB) seçilip tek betik olarak kopyalanıyor ve SSMS'te bir kez çalıştırılıyor. Biri hata verirse diğerleri devam ediyor
+
+### Düzeltildi
+- Log dosyası küçültme önerisi dosyanın boyutuna göre hesaplanıyor. Önceden 4 GB'tan küçük dosyaya da 4 GB öneriliyordu ve komut işe yaramıyordu. 2 GB'tan küçük log dosyaları için öneri çıkmıyor
+
 ## 2026.12.16.0822
 
 ### Eklendi
