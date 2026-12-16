@@ -392,6 +392,9 @@ public partial class JobEditorWindow
             _job.DbBackupDir = DbDir.Text.Trim();
             _job.DbAgPolicy = DbAg.SelectedIndex == 1 ? "current" : "preferred";
             Core.Validation.Check(_job);
+            if (Freshness.TooShort(_job) is { } warning &&
+                await Ui.Choose("Gecikme uyarısı çok kısa", warning, "Zamanlamaya göre ayarla", "Olduğu gibi kaydet"))
+                _job.AlertHours = 0;
             DialogResult = true;
         }
         catch (Exception x) when (x is ArgumentException or InvalidOperationException)

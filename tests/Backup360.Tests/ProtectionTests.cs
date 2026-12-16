@@ -133,6 +133,16 @@ public class ProtectionTests
         Assert.Null(Freshness.Limit(J("manual")));
         Assert.Equal(TimeSpan.FromHours(5), Freshness.Limit(J("manual", alert: 5)));
         Assert.Null(Freshness.Limit(J("daily", alert: -1)));
+
+        // Çalışma aralığından kısa süre her gün yanlış alarm verir: kaydederken uyarılır.
+        Assert.Contains("24 saatte bir", Freshness.TooShort(J("daily", alert: 2)));
+        Assert.Contains("30 saat", Freshness.TooShort(J("daily", alert: 2)));
+        Assert.NotNull(Freshness.TooShort(J("weekly", alert: 30, days: "Sunday")));
+        Assert.Null(Freshness.TooShort(J("daily", alert: 24)));
+        Assert.Null(Freshness.TooShort(J("minutes", 15, alert: 1)));
+        Assert.Null(Freshness.TooShort(J("daily")));
+        Assert.Null(Freshness.TooShort(J("daily", alert: -1)));
+        Assert.Null(Freshness.TooShort(J("manual", alert: 2)));
     }
 
     [Fact]

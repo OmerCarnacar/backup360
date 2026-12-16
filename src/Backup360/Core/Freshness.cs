@@ -20,16 +20,31 @@ public static class Freshness
     {
         if (job.AlertHours < 0) return null;
         if (job.AlertHours > 0) return TimeSpan.FromHours(job.AlertHours);
-        var every = job.Schedule.Type switch
-        {
-            "minutes" => TimeSpan.FromMinutes(Math.Max(1, job.Schedule.Interval)),
-            "hourly" => TimeSpan.FromHours(Math.Max(1, job.Schedule.Interval)),
-            "daily" => TimeSpan.FromDays(1),
-            "weekly" => LongestWeeklyGap(job.Schedule.Days),
-            _ => (TimeSpan?)null,
-        };
-        if (every is not { } e) return null;
-        return e + TimeSpan.FromTicks(Math.Max(TimeSpan.FromHours(2).Ticks, e.Ticks / 4));
+        return Automatic(job.Schedule);
+    }
+
+    private static TimeSpan? Automatic(Schedule schedule) =>
+        Every(schedule) is { } e ? e + TimeSpan.FromTicks(Math.Max(TimeSpan.FromHours(2).Ticks, e.Ticks / 4)) : null;
+
+    /// <summary>Zamanlamadaki iki çalışma arasındaki en uzun süre; elle çalıştırılan işte null.</summary>
+    private static TimeSpan? Every(Schedule schedule) => schedule.Type switch
+    {
+        "minutes" => TimeSpan.FromMinutes(Math.Max(1, schedule.Interval)),
+        "hourly" => TimeSpan.FromHours(Math.Max(1, schedule.Interval)),
+        "daily" => TimeSpan.FromDays(1),
+        "weekly" => LongestWeeklyGap(schedule.Days),
+        _ => null,
+    };
+
+    /// <summary>
+    /// Elle girilen süre işin çalışma aralığından kısaysa açıklaması, değilse null. Böyle bir sürede
+    /// alarm, iş sorunsuz çalışsa da her aralıkta açılır.
+    /// </summary>
+    public static string? TooShort(Job job)
+    {
+        if (job.AlertHours <= 0 || Every(job.Schedule) is not { } every || TimeSpan.FromHours(job.AlertHours) >= every) return null;
+        return $"Gecikme uyarısı {job.AlertHours} saate ayarlı, ama bu iş {Hours(every)} saatte bir çalışıyor. Yedek sorunsuz alınsa bile \"{Item}\" uyarısı çıkar.\n\n" +
+            $"Süre zamanlamaya göre ayarlansın mı? (bu iş için {Hours(Automatic(job.Schedule)!.Value)} saat)";
     }
 
     /// <summary>Haftalık zamanlamada ardışık iki çalışma günü arasındaki en uzun ara (Cuma → Pazartesi: 3 gün).</summary>
