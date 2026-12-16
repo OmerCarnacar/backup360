@@ -1,3 +1,8 @@
+## 2026.12.16.0822
+
+### Eklendi
+- İş penceresi, "Bu süre içinde başarılı yedek alınmazsa uyar" süresi işin çalışma aralığından kısaysa kaydederken uyarıyor ve süreyi zamanlamaya göre ayarlamayı öneriyor. Örneğin günde bir çalışan işte 2 saat yazılırsa, yedek sorunsuz alınsa bile her gün "Yedek gecikti" hatası çıkıyordu
+
 ## 2026.12.16.0811
 
 ### Düzeltildi
