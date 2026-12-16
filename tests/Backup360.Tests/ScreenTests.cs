@@ -73,6 +73,61 @@ public class ScreenTests
         }
     }
 
+    /// <summary>Veritabanları sekmesi: Yenile sunucudan yeniden okur, açık ayrıntıyı kapatmaz.</summary>
+    private static void RefreshKeepsTheView()
+    {
+        const string server = @"(localdb)\MSSQLLocalDB";
+        string first = "b360_yenile_" + Guid.NewGuid().ToString("N")[..8], second = first + "_yeni";
+        void Sql(string text)
+        {
+            using var c = new Microsoft.Data.SqlClient.SqlConnection($"Server={server};Integrated Security=true;TrustServerCertificate=true");
+            c.Open();
+            using var cmd = new Microsoft.Data.SqlClient.SqlCommand(text, c) { CommandTimeout = 60 };
+            cmd.ExecuteNonQuery();
+        }
+        Sql($"CREATE DATABASE [{first}]");
+        try
+        {
+            var w = new JobDetailWindow(new Job { Id = 9001, Name = "Yenile", Mode = "database", DbEngine = "mssql", DbServer = server, DbAll = true }, "Veritabanları")
+                { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000, Top = -6000, ShowInTaskbar = false };
+            w.Show();
+            RefreshBar Bar() => Tree(w).OfType<RefreshBar>().Single();
+            List<string> Texts() => Tree(w).OfType<TextBlock>().Select(t => t.Text).ToList();
+            void Wait(Func<bool> done) { for (var i = 0; i < 100 && !done(); i++) Pump(200); Assert.True(done(), "süre doldu"); }
+            // Gerçek kullanımdaki gibi: düğmeye pencerenin kendi iş parçacığında basılır.
+            void Click() => w.Dispatcher.Invoke(() => Tree(Bar()).OfType<WUI.Button>().Single().RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)));
+            Wait(() => Tree(w).OfType<RefreshBar>().Any() && Bar().State.StartsWith("Son okuma"));
+            Assert.Contains(first, Texts());
+            Assert.DoesNotContain(second, Texts());
+
+            Sql($"CREATE DATABASE [{second}]");
+            Click();
+            Assert.True(Bar().Busy);
+            Assert.Contains(first, Texts());   // okuma sürerken bilgi ekranda kalır
+            Wait(() => !Bar().Busy);
+            Pump(200);
+            Assert.StartsWith("Son okuma", Bar().State);
+            Assert.Contains(second, Texts());
+            Save(w, Path.Combine(Path.GetTempPath(), "b360-yenile.png"));
+
+            // Ayrıntı açıkken yenilenirse ayrıntıda kalır.
+            var card = Tree(w).OfType<Border>().First(b => b.Cursor == System.Windows.Input.Cursors.Hand && Tree(b).OfType<TextBlock>().Any(t => t.Text == first));
+            card.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+            Pump(300);
+            Assert.Contains("Dosyalar: boyut, üst sınır ve büyüme", Texts());
+            Click();
+            Wait(() => !Bar().Busy);
+            Pump(200);
+            Assert.Contains("Dosyalar: boyut, üst sınır ve büyüme", Texts());
+            w.Close();
+        }
+        finally
+        {
+            Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
+            foreach (var n in new[] { first, second }) Sql($"IF DB_ID('{n}') IS NOT NULL BEGIN ALTER DATABASE [{n}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{n}]; END");
+        }
+    }
+
     [Fact]
     public void All_screens_render_without_errors()
     {
@@ -172,6 +227,7 @@ public class ScreenTests
                 var commandScroll = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Build(sample, animate: false, r => opened = r, () => { }) };
                 commandScroll.Loaded += (_, _) => commandScroll.ScrollToVerticalOffset(620);
                 Shot(new WUI.FluentWindow { Width = 1040, Height = 760, Content = commandScroll }, "veritabani-komutlar.png", null, 900);
+                RefreshKeepsTheView();
                 var detail = new WUI.FluentWindow { Width = 1040, Height = 760, Content = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Detail(sample[1], animate: false, () => { }) } };
                 Shot(detail, "veritabani-ayrinti.png", null, 900);
                 // Yedekleme planı önerisi: tam + fark + log.

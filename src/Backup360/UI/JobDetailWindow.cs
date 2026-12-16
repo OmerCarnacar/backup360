@@ -113,59 +113,83 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         if (job.Mode == "database" && job.DbEngine == "mssql")
         {
             // Boyutlar sekme ilk açıldığında sunucudan okunur; pencere açılışını bekletmez.
-            var sizes = new ScrollViewer { Padding = new Thickness(0, 10, 8, 0), Content = new TextBlock { Text = "Veritabanı boyutları okunuyor…", Opacity = 0.75 } };
-            var sizeTab = new TabItem { Header = "Veritabanları", Content = sizes };
-            var asked = false;
-            tabs.SelectionChanged += async (_, e) =>
+            var sizes = new ScrollViewer { Padding = new Thickness(0, 2, 8, 0), Content = new TextBlock { Text = "Veritabanı boyutları okunuyor…", Opacity = 0.75 } };
+            IReadOnlyList<DbReport> reports = Array.Empty<DbReport>();
+            var hasLogJob = false;
+            Action<bool>? redraw = null;   // ekrandaki görünümü yeni bilgiyle yeniden çizer
+            async void CreateLogJob()
             {
-                if (asked || !ReferenceEquals(e.OriginalSource, tabs) || !ReferenceEquals(tabs.SelectedItem, sizeTab)) return;
-                asked = true;
-                try
+                if (DbHealth.LogJobFor(job, reports) is not { } logJob) return;
+                var editor = new JobEditorWindow(logJob, await Cloud.ListTargetsAsync(), JobsPageBase.SectionOf(logJob)) { Owner = this };
+                if (editor.ShowDialog() != true) return;   // kullanıcı ayarları görür, Kaydet derse iş kurulur
+                Db.Save(logJob);
+                await TaskPlanner.ApplyAsync(logJob);
+                hasLogJob = true;
+                Overview();
+                await Ui.Info($"\"{logJob.Name}\" işi kuruldu; {logJob.Schedule.Describe()} çalışacak. İlk log yedeği büyük olabilir; sonrakiler küçülür. Log dosyaları boşaldıktan sonra şişmiş olanları veritabanı ayrıntısındaki komutla bir kez küçültebilirsiniz.", "Log yedeği işi");
+            }
+            // Yedekleme planı: tam işin düzenlenmiş hali ile yeni fark ve log işleri. Her biri düzenleme
+            // penceresinde açılır; kullanıcı Kaydet demeden hiçbir iş değişmez ya da kurulmaz.
+            void ShowPlan()
+            {
+                var plan = BackupPlanner.Build(Db.Jobs().FirstOrDefault(x => x.Id == job.Id) ?? job, reports);
+                async Task<bool> Apply(string kind)
                 {
-                    var reports = await MsSql.ReportAsync(job, CancellationToken.None);
-                    // Karta tıklanınca o veritabanının ayrıntısı açılır; geri dönünce genel görünüm yeniden çizilir.
-                    // Aynı sunucuda zamanlanmış bir log yedeği işi varsa yenisi önerilmez.
-                    var hasLogJob = Db.Jobs().Any(x => x.Mode == "database" && x.DbEngine == "mssql" && x.DbType == "log" && x.Schedule.Type != "none"
-                        && string.Equals(x.DbServer.Trim(), job.DbServer.Trim(), StringComparison.OrdinalIgnoreCase));
-                    async void CreateLogJob()
-                    {
-                        if (DbHealth.LogJobFor(job, reports) is not { } logJob) return;
-                        var editor = new JobEditorWindow(logJob, await Cloud.ListTargetsAsync(), JobsPageBase.SectionOf(logJob)) { Owner = this };
-                        if (editor.ShowDialog() != true) return;   // kullanıcı ayarları görür, Kaydet derse iş kurulur
-                        Db.Save(logJob);
-                        await TaskPlanner.ApplyAsync(logJob);
-                        hasLogJob = true;
-                        Overview();
-                        await Ui.Info($"\"{logJob.Name}\" işi kuruldu; {logJob.Schedule.Describe()} çalışacak. İlk log yedeği büyük olabilir; sonrakiler küçülür. Log dosyaları boşaldıktan sonra şişmiş olanları veritabanı ayrıntısındaki komutla bir kez küçültebilirsiniz.", "Log yedeği işi");
-                    }
-                    // Yedekleme planı: tam işin düzenlenmiş hali ile yeni fark ve log işleri. Her biri düzenleme
-                    // penceresinde açılır; kullanıcı Kaydet demeden hiçbir iş değişmez ya da kurulmaz.
-                    void ShowPlan()
-                    {
-                        var plan = BackupPlanner.Build(Db.Jobs().FirstOrDefault(x => x.Id == job.Id) ?? job, reports);
-                        async Task<bool> Apply(string kind)
-                        {
-                            var target = kind switch { "full" => plan.Full, "diff" => plan.Diff, _ => plan.Log };
-                            if (target == null) return false;
-                            var editor = new JobEditorWindow(target, await Cloud.ListTargetsAsync(), JobsPageBase.SectionOf(target)) { Owner = this };
-                            if (editor.ShowDialog() != true) return false;
-                            Db.Save(target);
-                            await TaskPlanner.ApplyAsync(target);
-                            if (kind == "log") hasLogJob = true;
-                            return true;
-                        }
-                        sizes.Content = BackupPlanView.Build(plan, Overview, Apply);
-                        sizes.ScrollToTop();
-                    }
-                    void Overview() { sizes.Content = DbSizeView.Build(reports, true, Open, hasLogJob ? null : CreateLogJob, ShowPlan); sizes.ScrollToTop(); }
-                    void Open(DbReport report) { sizes.Content = DbSizeView.Detail(report, true, Overview); sizes.ScrollToTop(); }
-                    Overview();
+                    var target = kind switch { "full" => plan.Full, "diff" => plan.Diff, _ => plan.Log };
+                    if (target == null) return false;
+                    var editor = new JobEditorWindow(target, await Cloud.ListTargetsAsync(), JobsPageBase.SectionOf(target)) { Owner = this };
+                    if (editor.ShowDialog() != true) return false;
+                    Db.Save(target);
+                    await TaskPlanner.ApplyAsync(target);
+                    if (kind == "log") hasLogJob = true;
+                    return true;
                 }
+                sizes.Content = BackupPlanView.Build(plan, Overview, Apply);
+                redraw = _ => { };   // plan ekranında kurulan işlerin durumu görünür; yenileme onu silmez
+                sizes.ScrollToTop();
+            }
+            void Overview() => ShowOverview(true);
+            void ShowOverview(bool animate)
+            {
+                sizes.Content = DbSizeView.Build(reports, animate, Open, hasLogJob ? null : CreateLogJob, ShowPlan);
+                if (animate) sizes.ScrollToTop();
+                redraw = ShowOverview;
+            }
+            // Karta tıklanınca o veritabanının ayrıntısı açılır; geri dönünce genel görünüm yeniden çizilir.
+            void Open(DbReport report) => ShowDetail(report.Size.Name, true);
+            void ShowDetail(string name, bool animate)
+            {
+                if (reports.FirstOrDefault(r => r.Size.Name == name) is not { } report) { Overview(); return; }
+                sizes.Content = DbSizeView.Detail(report, animate, Overview);
+                if (animate) sizes.ScrollToTop();
+                redraw = a => ShowDetail(name, a);
+            }
+            async Task<string?> Load()
+            {
+                try { reports = await MsSql.ReportAsync(Db.Jobs().FirstOrDefault(x => x.Id == job.Id) ?? job, CancellationToken.None); }
                 catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or System.IO.IOException)
                 {
-                    sizes.Content = new TextBlock { Text = "Veritabanı boyutları okunamadı: " + ex.Message, TextWrapping = TextWrapping.Wrap, Foreground = Fmt.Danger };
-                    asked = false;   // sekmeye yeniden gelince tekrar denenir
+                    if (reports.Count == 0) sizes.Content = new TextBlock { Text = "Veritabanı boyutları okunamadı: " + ex.Message, TextWrapping = TextWrapping.Wrap, Foreground = Fmt.Danger };
+                    return ex.Message;
                 }
+                // Aynı sunucuda zamanlanmış bir log yedeği işi varsa yenisi önerilmez.
+                hasLogJob = Db.Jobs().Any(x => x.Mode == "database" && x.DbEngine == "mssql" && x.DbType == "log" && x.Schedule.Type != "none"
+                    && string.Equals(x.DbServer.Trim(), job.DbServer.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (redraw == null) { Overview(); return null; }
+                // Yenilemede açık görünüm ve kaydırma konumu korunur, canlandırma tekrarlanmaz.
+                var offset = sizes.VerticalOffset;
+                redraw(false);
+                sizes.UpdateLayout();
+                sizes.ScrollToVerticalOffset(offset);
+                return null;
+            }
+            var bar = new RefreshBar(Load);
+            DockPanel.SetDock(bar, Dock.Top);
+            var sizeTab = new TabItem { Header = "Veritabanları", Content = new DockPanel { Children = { bar, sizes } } };
+            tabs.SelectionChanged += async (_, e) =>
+            {
+                if (reports.Count > 0 || !ReferenceEquals(e.OriginalSource, tabs) || !ReferenceEquals(tabs.SelectedItem, sizeTab)) return;
+                await bar.RunAsync();   // okunamadıysa sekmeye yeniden gelince tekrar denenir
             };
             tabs.Items.Add(sizeTab);
         }
