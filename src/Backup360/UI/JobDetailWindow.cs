@@ -84,7 +84,7 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         foreach (var f in DiskSpace.Forecast(job))
         {
             var line = new TextBlock { Text = DiskSpace.Describe(f), FontSize = 13, TextWrapping = TextWrapping.Wrap };
-            if (f.DaysLeft is < 2) { line.Foreground = Fmt.Danger; line.FontWeight = FontWeights.SemiBold; }
+            if (f.DaysLeft < DiskSpace.WarnDays || f.Tight) { line.Foreground = Fmt.Danger; line.FontWeight = FontWeights.SemiBold; }
             else line.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
             forecast.Children.Add(line);
         }

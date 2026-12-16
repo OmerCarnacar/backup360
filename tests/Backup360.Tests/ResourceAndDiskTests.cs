@@ -142,15 +142,69 @@ public class DiskForecastTests
         var f = Assert.Single(DiskSpace.Forecast(job, Disk));
         Assert.Equal(100L << 30, f.DailyBytes);
         Assert.Equal(3, f.DaysLeft!.Value, 3);
-        Assert.Contains("günde yaklaşık 100,0 GB yazılıyor · eski yedekler silinmezse yaklaşık 3 gün sonra dolar.", DiskSpace.Describe(f));
+        Assert.Contains("günde yaklaşık 100,0 GB yazılıyor · saklama kuralına rağmen yaklaşık 3 gün sonra dolar. Dolmaması için", DiskSpace.Describe(f));
 
         // Boş alan bir günlük yedeğe yetmiyorsa açıkça söylenir.
         var tight = Assert.Single(DiskSpace.Forecast(job, _ => ("Y:/", 40L << 30, 2000L << 30)));
-        Assert.EndsWith("bir sonraki yedeğe yer yetmiyor.", DiskSpace.Describe(tight));
+        Assert.Contains("bir sonraki yedeğe yer yetmiyor.", DiskSpace.Describe(tight));
 
         // Bulut hedefinde tahmin yoktur.
         job.Targets = new() { "olmayan-bulut" };
         Assert.Empty(DiskSpace.Forecast(job, Disk));
+    }
+
+    [Fact]
+    public void Forecast_counts_backups_the_retention_rule_deletes()
+    {
+        var today = new DateTime(2026, 12, 16);   // Çarşamba
+        const long gb = 1L << 30;
+        DiskStream Daily(int keepDays, int keep = 0, int stored = 0) => new("Gece", 80 * gb, _ => true, keepDays, keep,
+            Enumerable.Range(0, stored).Select(i => (today.AddDays(i - stored + 1), 80 * gb)).ToList());
+
+        // 4 gün saklanır ve 4 yedek duruyor: her gün bir yedek yazılır, bir yedek silinir; en dolu an +1 yedektir.
+        Assert.Equal((null, 220 * gb), DiskOutlook.Simulate(new[] { Daily(4, stored: 4) }, 300 * gb, today));
+        // Henüz 2 yedek var: 4'e çıkar, yazarken 5.
+        Assert.Equal((null, 60 * gb), DiskOutlook.Simulate(new[] { Daily(4, stored: 2) }, 300 * gb, today));
+        Assert.Equal((null, 60 * gb), DiskOutlook.Simulate(new[] { Daily(0, 4, 2) }, 300 * gb, today));   // sayıyla saklama aynı sonuç
+        // Kural yetmiyor ve kural yok: dolar.
+        Assert.Equal(3, DiskOutlook.Simulate(new[] { Daily(10, stored: 2) }, 300 * gb, today).FullAfter);
+        Assert.Equal(3, DiskOutlook.Simulate(new[] { Daily(0) }, 300 * gb, today).FullAfter);
+        // Haftalık iş yalnızca gününde yazar: ilk Pazar 4 gün sonra; en yeni yedek süresi geçse de silinmez.
+        var weekly = new DiskStream("Haftalık", 200 * gb, d => d == DayOfWeek.Sunday, 3, 0, Array.Empty<(DateTime, long)>());
+        Assert.Equal((null, 100 * gb), DiskOutlook.Simulate(new[] { weekly }, 500 * gb, today));
+        // Aynı diske yazan iki iş birlikte sayılır.
+        Assert.NotNull(DiskOutlook.Simulate(new[] { weekly, Daily(4) }, 500 * gb, today).FullAfter);
+
+        // Uçtan uca: yedek kayıtları ve saklama kuralı işten okunur.
+        using var s = new Sandbox();
+        var job = new Job { Name = "Gece", Mode = "archive", Sources = new() { s.Tree("K") }, Formats = new() { "zip" }, Targets = new() { "gdrive" }, Keep = 0, KeepDays = 4, Schedule = new Schedule { Type = "daily", Time = "01:00" } };
+        Db.Save(job);
+        Db.FinishRun(Db.StartRun("job", job.Id, job.Name), "success", "", 80 * gb);
+        Db.RecordBackup("gdrive", "Backup360", "Gece_20261216-010000.zip", job.Id, job.Name, 80 * gb, "x");
+        (string, long, long)? Disk(string path, long free) => path.StartsWith(Path.GetTempPath(), StringComparison.OrdinalIgnoreCase) && !path.StartsWith(s.Root, StringComparison.OrdinalIgnoreCase) ? ("C:/", 900 * gb, 1000 * gb) : ("Y:/", free, 1000 * gb);
+        var ok = Assert.Single(DiskSpace.Forecast(job, p => Disk(p, 450 * gb)));
+        Assert.Null(ok.DaysLeft);
+        Assert.Contains("eski yedekler silindiği için dolmaz; en dolu anda yaklaşık 130,0 GB boş kalır.", DiskSpace.Describe(ok));
+        Assert.Empty(DiskSpace.Check(Db.Jobs(), p => Disk(p, 450 * gb)));
+        // Sığmıyorsa sığan en uzun süre önerilir ve önceden uyarılır.
+        var bad = Assert.Single(DiskSpace.Forecast(job, p => Disk(p, 250 * gb)));
+        Assert.Equal((3.0, 3), (bad.DaysLeft!.Value, bad.MaxKeepDays!.Value));
+        var issue = Assert.Single(DiskSpace.Check(Db.Jobs(), p => Disk(p, 250 * gb)));
+        Assert.Equal(Problems.Warning, issue.Level);
+        Assert.Contains("yaklaşık 3 gün sonra dolar. Dolmaması için bu işte en çok 3 günlük yedek saklayın.", issue.Message);
+        // Log işinin ilk çalışması birikmiş logu taşır; günlük ortalamaya katılmaz (48 × 1 GB), ama diskteki yeri sayılır.
+        var logJob = new Job { Name = "Gece Log", Mode = "database", DbType = "log", Targets = new() { "gdrive" }, Keep = 0, KeepDays = 7, Schedule = new Schedule { Type = "minutes", Interval = 30 } };
+        Db.Save(logJob);
+        Db.FinishRun(Db.StartRun("job", logJob.Id, logJob.Name), "success", "", 90 * gb);
+        Db.FinishRun(Db.StartRun("job", logJob.Id, logJob.Name), "success", "", gb);
+        Db.FinishRun(Db.StartRun("job", logJob.Id, logJob.Name), "success", "", gb);
+        var logs = DiskOutlook.StreamOf(logJob, "gdrive", 500 * gb)!;
+        Assert.Equal((48 * gb, 7, 92 * gb), (logs.PerDay, logs.KeepDays, logs.Stored.Sum(x => x.Bytes)));
+        Assert.Equal((80 + 48) * gb, Assert.Single(DiskSpace.Forecast(job, p => Disk(p, 900 * gb))).DailyBytes);
+        Db.Exec("DELETE FROM jobs WHERE id=$i", ("$i", logJob.Id));
+        // Saklama kuralı olmayan iş adıyla söylenir.
+        job.KeepDays = 0;
+        Assert.Contains("eski yedekler silinmediği için (Gece) yaklaşık 3 gün sonra dolar.", DiskSpace.Describe(Assert.Single(DiskSpace.Forecast(job, p => Disk(p, 250 * gb)))));
     }
 }
 
