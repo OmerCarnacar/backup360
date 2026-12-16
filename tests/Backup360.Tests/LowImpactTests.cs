@@ -21,8 +21,13 @@ public class LowImpactTests
         // Sıkıştırmasız paketlerde (tar, wim) iş parçacığı argümanı eklenmez.
         Assert.Empty(Archiver.CompressionArgs(Formats.Get("tar"), 0, true));
 
-        Assert.Null(Archiver.Priority(false));
-        Assert.Equal(System.Diagnostics.ProcessPriorityClass.BelowNormal, Archiver.Priority(true));
+        // Sıkıştırıcı her işte SQL Server'ın gerisinde kalır; düşük etki modu ayrıca doğrulamayı da sınırlar.
+        Assert.Equal(System.Diagnostics.ProcessPriorityClass.BelowNormal, Archiver.Priority);
+        Assert.Empty(Archiver.VerifyArgs(false));
+        Assert.Equal(new[] { "-mmt=" + Archiver.LowImpactVerifyThreads }, Archiver.VerifyArgs(true));
+        Assert.InRange(Archiver.LowImpactVerifyThreads, 1, cap);
+        Assert.Contains("payı %92", RunLog.HotNote("CPU", 100, 92));
+        Assert.DoesNotContain("payı", RunLog.HotNote("Bellek", 95, 93));
     }
 
     [Fact]

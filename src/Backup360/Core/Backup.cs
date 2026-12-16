@@ -940,7 +940,7 @@ public static class BackupRunner
                 if (job.LowImpact)
                 {
                     compress = await MsSql.SupportsCompressionAsync(job, ct);
-                    log.Write($"  Düşük etki modu: sıkıştırma düşük öncelikle, en çok {Archiver.LowImpactThreads} çekirdekle" +
+                    log.Write($"  Düşük etki modu: sıkıştırma en çok {Archiver.LowImpactThreads}, arşiv doğrulama en çok {Archiver.LowImpactVerifyThreads} çekirdekle" +
                         (compress ? "; SQL Server yedeği sunucuda sıkıştırılıyor." : "; bu SQL Server sürümü (Express) yedek sıkıştırmayı desteklemiyor, sunucuda sıkıştırılmadan alınıyor."));
                 }
                 var logs = new Dictionary<string, MsSql.LogState>();

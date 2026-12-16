@@ -289,7 +289,7 @@ public sealed class RunLog : IDisposable
     private long _runId;
     // Çalışma boyunca kaynak kullanımı ölçülür; aşırı kullanım günlüğe yazılır, ölçümler çalışmanın yanına saklanır.
     private ResourceMonitor? _monitor;
-    private readonly HashSet<string> _hot = new();
+    private readonly HashSet<string> _noted = new();
 
     /// <summary>Çalışma başına günlük dosyalarının klasörü.</summary>
     public static string RunsDir => Directory.CreateDirectory(Path.Combine(AppPaths.LogDir, "calismalar")).FullName;
@@ -373,22 +373,20 @@ public sealed class RunLog : IDisposable
         if (kind.Length > 0) _monitor = new ResourceMonitor(OnSample);
     }
 
+    /// <summary>Aşırı kullanım notu; Backup360'ın payı işlemci payıdır, yalnızca işlemci notunda anlamlıdır.</summary>
+    public static string HotNote(string name, double value, double own) =>
+        $"  not: {name} kullanımı çok yüksek: %{value:0}" + (name == "CPU" ? $" (Backup360 ve araçlarının payı %{own:0})" : "") +
+        ". Sunucu yavaşlıyorsa işte düşük etki modunu açın. Bu not çalışma başına bir kez yazılır; ortalama ve en yüksek değer sondaki özettedir.";
+
     private void OnSample(ResourceSample s)
     {
         var monitor = _monitor;
         if (monitor == null) return;
         var hot = ResourceMonitor.Hot(monitor.Samples);
-        foreach (var name in hot.Where(n => !_hot.Contains(n)).ToList())
-        {
-            _hot.Add(name);
-            var value = ResourceMonitor.Resources.First(r => r.Name == name).Pick(s);
-            Write($"  not: aşırı {name} kullanımı: %{value:0} (Backup360 ve araçlarının CPU payı %{s.Own:0}). Sunucu yavaşlıyorsa işte düşük etki modunu açın.");
-        }
-        foreach (var name in _hot.Where(n => !hot.Contains(n)).ToList())
-        {
-            _hot.Remove(name);
-            Write($"  not: {name} kullanımı normale döndü.");
-        }
+        // Kaynak başına çalışmada bir kez yazılır: eşik çevresindeki iniş çıkışlar günlüğü doldurmaz.
+        // Anlık durum kartta, ortalama ve en yüksek değer çalışma sonundaki özette görünür.
+        foreach (var name in hot.Where(n => _noted.Add(n)).ToList())
+            Write(HotNote(name, ResourceMonitor.Resources.First(r => r.Name == name).Pick(s), s.Own));
         Update(l => (l.Cpu, l.OwnCpu, l.Gpu, l.Memory, l.Disk, l.Hot) = (s.Cpu, s.Own, s.Gpu, s.Memory, s.DiskMbps, hot));
     }
 
