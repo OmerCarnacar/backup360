@@ -36,6 +36,9 @@ public sealed record DbFacts(string Name, string State, string Recovery, bool Au
 /// </summary>
 public sealed record DbFinding(int Priority, string Title, string Fix, string? Command = null, bool NeedsLogBackup = false);
 
+/// <summary>Toplu çalıştırılabilecek aynı türden komutlar. Heavy: sunucuyu uzun süre yorar.</summary>
+public sealed record DbCommandGroup(string Name, string Note, bool Heavy, IReadOnlyList<string> Commands);
+
 /// <summary>Bir veritabanının tam görünümü: boyutlar, dosyalar, ayarlar ve yapılması gerekenler.</summary>
 public sealed record DbReport(DbSize Size, IReadOnlyList<DbFile> Files, DbFacts? Facts, IReadOnlyList<DbFinding> Findings)
 {
@@ -53,6 +56,35 @@ public static class DbHealth
     public static readonly TimeSpan LogBackupAge = TimeSpan.FromHours(24), FullBackupAge = TimeSpan.FromDays(7), CheckDbAge = TimeSpan.FromDays(14);
     public const double LogWarnPercent = 90, NearMaxPercent = 90, DaysLeftWarn = 30;
     public const int LogBackupMinutes = 15;
+    /// <summary>Bundan küçük log dosyası, veri dosyasından büyük olsa da sorun sayılmaz.</summary>
+    public const long LogOversizeBytes = 2L << 30;
+
+    /// <summary>
+    /// Bulguların komutları türlerine göre: ayar düzeltmeleri, log küçültme, bozulma denetimi. Log yedeği komutları
+    /// alınmaz: elle alınan log yedeği Backup360'ın zincirinin dışında kalır, çözümü log yedeği işidir.
+    /// </summary>
+    public static List<DbCommandGroup> CommandGroups(IReadOnlyList<DbReport> reports)
+    {
+        static int Kind(string c) => c.StartsWith("BACKUP LOG", StringComparison.Ordinal) ? -1
+            : c.StartsWith("DBCC CHECKDB", StringComparison.Ordinal) ? 2 : c.StartsWith("USE ", StringComparison.Ordinal) ? 1 : 0;
+        var names = new[]
+        {
+            ("Ayar düzeltmeleri", "Hemen çalışır; veritabanları kapanmaz."),
+            ("Log dosyası küçültme", "Log yedeği alındıktan sonra bir kez çalıştırın; log doluysa dosya küçülmez."),
+            ("Bozulma denetimi (CHECKDB)", "Diski yoğun kullanır ve uzun sürebilir; kullanıcı yokken çalıştırın."),
+        };
+        return reports.OrderBy(r => r.Size.Name, StringComparer.OrdinalIgnoreCase)
+            .SelectMany(r => r.Findings).Where(f => f.Command != null && Kind(f.Command) >= 0)
+            .GroupBy(f => Kind(f.Command!)).OrderBy(g => g.Key)
+            .Select(g => new DbCommandGroup(names[g.Key].Item1, names[g.Key].Item2, g.Key == 2, g.Select(f => f.Command!).Distinct().ToList())).ToList();
+    }
+
+    /// <summary>
+    /// SSMS'e yapıştırılıp tek seferde çalıştırılan betik. Her komut kendi grubundadır (GO): biri hata verirse diğerleri sürer.
+    /// </summary>
+    public static string Script(IEnumerable<DbCommandGroup> groups) => string.Join(Environment.NewLine, groups.SelectMany(g =>
+        new[] { $"-- {g.Name}: {g.Commands.Count} komut. {g.Note}" }.Concat(g.Commands.SelectMany(c => new[] { c, "GO" })).Append(""))).TrimEnd() is { Length: > 0 } script
+            ? script + Environment.NewLine : "";
 
     public static string PriorityName(int priority) => priority switch { High => "Yüksek", Medium => "Orta", _ => "Düşük" };
 
@@ -182,14 +214,16 @@ public static class DbHealth
                     $"ALTER DATABASE [{db}] MODIFY FILE (NAME = N'{f.Name}', FILEGROWTH = 256MB);"));
         }
 
-        if (size.LogBytes > size.DataBytes && size.LogBytes > 1L << 30)
+        if (size.LogBytes > size.DataBytes && size.LogBytes > LogOversizeBytes)
         {
             // Log yedeği logu boşaltır ama dosyayı küçültmez; şişmiş dosya bir kez elle küçültülür.
-            var logFile = files.FirstOrDefault(f => f.IsLog)?.Name;
+            // Hedef, dosyanın şimdiki boyutundan küçük olmalı; yoksa komut hiçbir şey yapmaz.
+            var logFile = files.Where(f => f.IsLog).MaxBy(f => f.Size);
+            var target = logFile?.Size > 6L << 30 ? 4096 : 1024;
             list.Add(new(Medium, $"Log dosyası veri dosyalarından büyük (log {Gb(size.LogBytes)}, veri {Gb(size.DataBytes)})",
                 "Genellikle log yedeği alınmadığını gösterir. Önce düzenli log yedeği başlasın; log boşaldıktan sonra dosyayı bir kez küçültün" +
                 (facts?.InAg == true ? " (Always On'da birincil replikada çalıştırın; ikinciller kendiliğinden küçülür)." : "."),
-                logFile == null ? null : $"USE [{db}]; DBCC SHRINKFILE (N'{logFile}', 4096);"));
+                logFile == null ? null : $"USE [{db}]; DBCC SHRINKFILE (N'{logFile.Name}', {target});"));
         }
 
         if (DaysLeft(files, size.DailyGrowth) is { } days && days < DaysLeftWarn)

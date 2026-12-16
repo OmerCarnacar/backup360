@@ -144,6 +144,7 @@ public static class DbSizeView
         if (findings.Count > 0)
         {
             root.Children.Add(new TextBlock { Text = "Yapılması gerekenler", FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 10, 0, 8) });
+            if (CommandArea(reports) is { } commands) root.Children.Add(commands);
             foreach (var (report, finding) in findings) root.Children.Add(FindingRow(finding, report.Size.Name, open == null ? null : () => open(report)));
         }
         return root;
@@ -257,6 +258,64 @@ public static class DbSizeView
         return grid;
     }
 
+    private static string Copy(string text)
+    {
+        try { Clipboard.SetDataObject(text, true); return "Kopyalandı"; }
+        catch (System.Runtime.InteropServices.ExternalException) { return "Kopyalanamadı"; }
+    }
+
+    /// <summary>Bütün bulguların komutları tek betikte: türü seçilir, kopyalanır, SSMS'te bir kez çalıştırılır.</summary>
+    private static FrameworkElement? CommandArea(IReadOnlyList<DbReport> reports)
+    {
+        var groups = DbHealth.CommandGroups(reports);
+        if (groups.Count == 0) return null;
+        var stack = new StackPanel();
+        var head = new Grid();
+        head.ColumnDefinitions.Add(new ColumnDefinition());
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.Children.Add(new TextBlock { Text = "Komutların tümü", FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        var copy = new WUI.Button { Appearance = WUI.ControlAppearance.Primary, Icon = new WUI.SymbolIcon(WUI.SymbolRegular.Copy24), Padding = new Thickness(12, 5, 12, 5) };
+        Grid.SetColumn(copy, 1);
+        head.Children.Add(copy);
+        stack.Children.Add(head);
+        stack.Children.Add(Muted("Kopyalayın, SQL Server Management Studio'da yeni sorguya yapıştırın ve F5'e basın." +
+            (reports.Any(r => r.Facts?.InAg == true) ? " Always On'da birincil replikaya bağlanın." : ""), 12.5));
+
+        var script = new TextBox
+        {
+            IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap, MaxHeight = 190, Margin = new Thickness(0, 8, 0, 0),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12,
+        };
+        // Ağır denetim, yanında başka komut varsa baştan seçili gelmez.
+        var choices = groups.Select(g => (Group: g, Box: new CheckBox
+        {
+            Content = $"{g.Name} ({g.Commands.Count})", ToolTip = g.Note, IsChecked = !g.Heavy || groups.Count == 1, Margin = new Thickness(0, 0, 18, 0),
+        })).ToList();
+        void Refresh()
+        {
+            var chosen = choices.Where(c => c.Box.IsChecked == true).Select(c => c.Group).ToList();
+            script.Text = DbHealth.Script(chosen);
+            copy.Content = $"Seçilenleri kopyala ({chosen.Sum(g => g.Commands.Count)})";
+            copy.IsEnabled = chosen.Count > 0;
+        }
+        var row = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        foreach (var (_, box) in choices)
+        {
+            box.Checked += (_, _) => Refresh();
+            box.Unchecked += (_, _) => Refresh();
+            row.Children.Add(box);
+        }
+        Refresh();
+        copy.Click += (_, _) => copy.Content = Copy(script.Text);
+        stack.Children.Add(row);
+        stack.Children.Add(script);
+        var card = new Border { Padding = new Thickness(14, 10, 12, 12), Margin = new Thickness(0, 0, 0, 10), CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Child = stack };
+        card.SetResourceReference(Border.BackgroundProperty, "CardBackgroundFillColorDefaultBrush");
+        card.SetResourceReference(Border.BorderBrushProperty, "CardStrokeColorDefaultBrush");
+        return card;
+    }
+
     private static FrameworkElement FindingRow(DbFinding finding, string? database, Action? open)
     {
         var color = PriorityColor(finding.Priority);
@@ -283,12 +342,7 @@ public static class DbSizeView
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             line.Children.Add(new TextBlock { Text = command, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
             var copy = new WUI.Button { Content = "Komutu kopyala", Icon = new WUI.SymbolIcon(WUI.SymbolRegular.Copy24), Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(10, 0, 0, 0) };
-            copy.Click += (_, e) =>
-            {
-                e.Handled = true;
-                try { Clipboard.SetDataObject(command, true); copy.Content = "Kopyalandı"; }
-                catch (System.Runtime.InteropServices.ExternalException) { copy.Content = "Kopyalanamadı"; }
-            };
+            copy.Click += (_, e) => { e.Handled = true; copy.Content = Copy(command); };
             Grid.SetColumn(copy, 1);
             line.Children.Add(copy);
             stack.Children.Add(line);

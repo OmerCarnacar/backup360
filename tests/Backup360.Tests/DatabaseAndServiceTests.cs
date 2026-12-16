@@ -353,6 +353,24 @@ public class DatabaseTests
         // Şişmiş log dosyası için küçültme komutu; AG'de birincilde çalıştırılır.
         Assert.Contains(DbHealth.Evaluate(ag, size with { LogBytes = 50 * gb }, new MsSql.LogState(10, "NOTHING"), files, now), f => f.Command == "USE [ERP]; DBCC SHRINKFILE (N'ERP_log', 4096);" && f.Fix.Contains("birincil replikada"));
 
+        // Küçültme hedefi dosyadan küçük olur; 2 GB'ın altındaki log sorun sayılmaz.
+        List<DbFinding> Shrink(long log) => DbHealth.Evaluate(ag, new DbSize("ERP", gb, log, 5, 0), new MsSql.LogState(5, "NOTHING"),
+            new[] { healthyFiles[0], healthyFiles[1] with { Size = log } }, now).Where(f => f.Command?.Contains("SHRINKFILE") == true).ToList();
+        Assert.EndsWith("(N'ERP_log', 1024);", Assert.Single(Shrink(5 * gb / 2)).Command);
+        Assert.EndsWith("(N'ERP_log', 4096);", Assert.Single(Shrink(7 * gb)).Command);
+        Assert.Empty(Shrink(3 * gb / 2));
+
+        // Toplu betik: türe göre gruplanır, her komut GO ile ayrılır, log yedeği komutu girmez.
+        var bulk = new List<DbReport> { new(size, files, Facts(), found), new(size with { Name = "Arsiv" }, files, ag, Shrink(7 * gb)) };
+        var groups = DbHealth.CommandGroups(bulk);
+        Assert.Equal(new[] { false, false, true }, groups.Select(g => g.Heavy));
+        Assert.Equal(new[] { "DBCC CHECKDB ([ERP]) WITH NO_INFOMSGS;" }, groups[2].Commands);
+        var script = DbHealth.Script(groups);
+        Assert.DoesNotContain("BACKUP LOG", script);
+        Assert.Contains("SET AUTO_SHRINK OFF;" + Environment.NewLine + "GO" + Environment.NewLine, script);
+        Assert.Equal(groups.Sum(g => g.Commands.Count), script.Split(Environment.NewLine).Count(l => l == "GO"));
+        Assert.Equal("", DbHealth.Script(Array.Empty<DbCommandGroup>()));
+
         // Çözüm işi: yalnızca log yedeği bekleyen veritabanları, saatlik, COPY_ONLY kapalı.
         var parent = new Job { Id = 5, Name = "Gece", Mode = "database", DbEngine = "mssql", DbServer = "srv", DbAll = true, DbType = "full", DbCopyOnly = true, DbRestoreTest = true, Keep = 3, Targets = new() { "gdrive" } };
         var reports = new List<DbReport> { new(size, files, Facts(), found), new(new DbSize("Temiz", gb, gb / 8, 5, 0), healthyFiles, null, new List<DbFinding>()) };

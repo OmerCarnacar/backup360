@@ -169,6 +169,9 @@ public class ScreenTests
                 DbReport? opened = null;
                 var view = new WUI.FluentWindow { Width = 1040, Height = 760, Content = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Build(sample, animate: false, r => opened = r, () => { }) } };
                 Shot(view, "veritabani-boyut.png", null, 900);
+                var commandScroll = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Build(sample, animate: false, r => opened = r, () => { }) };
+                commandScroll.Loaded += (_, _) => commandScroll.ScrollToVerticalOffset(620);
+                Shot(new WUI.FluentWindow { Width = 1040, Height = 760, Content = commandScroll }, "veritabani-komutlar.png", null, 900);
                 var detail = new WUI.FluentWindow { Width = 1040, Height = 760, Content = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Detail(sample[1], animate: false, () => { }) } };
                 Shot(detail, "veritabani-ayrinti.png", null, 900);
                 // Yedekleme planı önerisi: tam + fark + log.
