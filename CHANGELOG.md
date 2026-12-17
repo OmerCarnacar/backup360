@@ -1,3 +1,12 @@
+## 2026.12.17.1031
+
+### Eklendi
+- Akşam ön kontrolü: program her gün 18:00'de, önümüzdeki 24 saatte çalışacak günlük ve haftalık işlerin yedek almasını engelleyecek sorunları arıyor. SQL Server bağlantısına, yedekleme yetkisine, Always On durumuna, log doluluğuna, kaynak ve yedek klasörlerine, hedefe yazılabildiğine ve Windows görevine bakıyor. Bulduklarını Sorunlar'a yazıyor, e-posta açıksa tek e-postada bildiriyor; giderilen sorunun kaydı kendiliğinden kapanıyor. Hiçbir yedeği durdurmuyor. Saati Ayarlar sayfasından değiştirilebiliyor, kapatılabiliyor ya da "Şimdi kontrol et" ile hemen çalıştırılabiliyor
+- Büyüyemeyen log dosyası %70 dolunca ön kontrolde uyarı veriliyor. Önceden uyarı %90'da çıkıyordu
+
+### Değişti
+- Disk doluluk tahmini, günlük ve haftalık işlerde son başarılı yedek 7 günlük ortalamadan büyükse onu esas alıyor. Önceden yedekler büyüyünce tahmin günlerce geride kalıyordu
+
 ## 2026.12.17.0939
 
 ### Eklendi
