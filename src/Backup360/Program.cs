@@ -99,6 +99,7 @@ internal static class Program
         if (args.Length == 2 && args[0] == "--run-group") return RunGroup(args[1]);
         if (args.Length == 2 && args[0] == "--run-audit") return RunAudit(args[1] == "deep");
         if (args.Length == 1 && args[0] == "--run-guard") return RunGuard();
+        if (args.Length == 2 && args[0] == "--run-preflight") return RunPreflight(args[1] == "daily");
 
         var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.InitializeComponent();
@@ -182,6 +183,7 @@ internal static class Program
 
         WarnOverdue();
         WarnDisk();
+        StartPreflight();
         try { ConfigBackup.RunIfDueAsync(DateTime.Now, CancellationToken.None).GetAwaiter().GetResult(); }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
@@ -235,6 +237,44 @@ internal static class Program
         {
             using var log = new RunLog("Zamanlama", null);
             log.Write("HATA: Disk alanı denetlenemedi: " + RunLog.Describe(e));
+        }
+    }
+
+    /// <summary>Ön kontrol ayrı süreçtedir: yanıt vermeyen sunucu ya da kopuk ağ sürücüsü koruma görevini bekletmez.</summary>
+    private static void StartPreflight()
+    {
+        try
+        {
+            var now = DateTime.Now;
+            var daily = Preflight.DailyDue(now);
+            if (!daily && !Preflight.RecheckDue(now)) return;
+            Process.Start(new ProcessStartInfo(AppPaths.ExePath, "--run-preflight " + (daily ? "daily" : "again")) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = AppPaths.BaseDir })?.Dispose();
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            using var log = new RunLog("Zamanlama", null);
+            log.Write("HATA: Ön kontrol başlatılamadı: " + RunLog.Describe(e));
+        }
+    }
+
+    private static int RunPreflight(bool daily)
+    {
+        using var gate = RunGate.TryEnter("preflight");
+        if (gate == null) return 0;
+        try
+        {
+            var (result, mail) = Preflight.RunAsync(DateTime.Now, daily, CancellationToken.None).GetAwaiter().GetResult();
+            if (daily || mail.Count > 0)
+                using (var log = new RunLog("Zamanlama", null))
+                    log.Write($"Ön kontrol: {result.Jobs.Count} iş denetlendi, {result.Issues.Count} sorun." + string.Concat(result.Issues.Select(i => $" [{i.JobName}] {i.Message}")));
+            Notifier.ReportPreflightAsync(mail, null).GetAwaiter().GetResult();
+            return result.Issues.Any(i => i.Level == Problems.Error) ? 1 : 0;
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            using var log = new RunLog("Zamanlama", null);
+            log.Write("HATA: Ön kontrol yapılamadı: " + RunLog.Describe(e));
+            return 1;
         }
     }
 

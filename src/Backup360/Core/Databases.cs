@@ -377,6 +377,19 @@ public static class MsSql
         return notes;
     }
 
+    /// <summary>Bağlanılan hesabın yedekleme yetkisi olmadığı kesin olan veritabanları. Yetkisi belirlenemeyenler listeye girmez.</summary>
+    public const string DeniedQuery = "SELECT name FROM sys.databases WHERE state = 0 AND ISNULL(IS_SRVROLEMEMBER('sysadmin'), 0) = 0 AND HAS_PERMS_BY_NAME(QUOTENAME(name), 'DATABASE', {0}) = 0";
+
+    public static async Task<List<string>> DeniedBackupAsync(Job j, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(j, ct);
+        await using var cmd = new SqlCommand(string.Format(System.Globalization.CultureInfo.InvariantCulture, DeniedQuery, j.DbType == "log" ? "'BACKUP LOG'" : "'BACKUP DATABASE'"), c);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        var names = new List<string>();
+        while (await r.ReadAsync(ct)) names.Add(r.GetString(0));
+        return names;
+    }
+
     public static async Task<string> BackupFolderAsync(Job j, CancellationToken ct)
     {
         if (!string.IsNullOrWhiteSpace(j.DbBackupDir)) return j.DbBackupDir.Trim();

@@ -94,6 +94,34 @@ public static class Notifier
         }
     }
 
+    /// <summary>Ön kontrolde bulunanları tek e-postada bildirir.</summary>
+    public static async Task ReportPreflightAsync(IReadOnlyList<PreflightIssue> issues, Action<string>? log)
+    {
+        try
+        {
+            var settings = Load();
+            if (!settings.Enabled || issues.Count == 0) return;
+            var serious = issues.Any(i => i.Level == Problems.Error);
+            var body = new StringBuilder()
+                .AppendLine(serious ? "Sıradaki yedek bu hâliyle alınamayabilir." : "Sıradaki yedek alınabilir, ama dikkat edilmesi gerekenler var.")
+                .AppendLine($"Bilgisayar: {Environment.MachineName}")
+                .AppendLine($"Zaman     : {DateTime.Now:yyyy-MM-dd HH:mm:ss}").AppendLine();
+            foreach (var job in issues.GroupBy(i => i.JobName))
+            {
+                body.AppendLine($"İş: {job.Key}");
+                foreach (var i in job) body.AppendLine($"  {(i.Level == Problems.Error ? "HATA " : "UYARI")} {i.Message}");
+                body.AppendLine();
+            }
+            body.AppendLine("Sorun giderilince Sorunlar sayfasındaki kayıt bir saat içinde kendiliğinden kapanır.");
+            await DeliverAsync(settings, $"[Backup360] {(serious ? "SIRADAKİ YEDEK TEHLİKEDE" : "Yedek öncesi uyarı")}: {string.Join(", ", issues.Select(i => i.JobName).Distinct())}", body.ToString());
+            log?.Invoke("E-posta bildirimi gönderildi.");
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            log?.Invoke("E-posta gönderilemedi: " + e.Message);
+        }
+    }
+
     /// <summary>Disk alanı sorununu e-posta ile bildirir. Aynı sorun için bir kez gönderilir.</summary>
     public static async Task ReportDiskAsync(DiskIssue issue, Action<string>? log)
     {

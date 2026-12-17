@@ -64,6 +64,23 @@
             </StackPanel>
         </ui:Card>
 
+        <TextBlock Text="Akşam ön kontrolü" Style="{StaticResource Section}" />
+        <ui:Card Padding="18" VerticalContentAlignment="Top">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <ui:ToggleSwitch x:Name="PreOn" Content="Gece yedeğini engelleyecek sorunları her gün şu saatte ara:" VerticalAlignment="Center" />
+                    <ui:TextBox x:Name="PreTime" Width="90" PlaceholderText="18:00" Margin="12,0,0,0" />
+                </StackPanel>
+                <TextBlock Style="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"
+                           Text="Önümüzdeki 24 saatte çalışacak işlerin sunucu bağlantısına, yetkisine, log doluluğuna, klasörlerine, hedefine ve Windows görevine bakar. Bulduklarını Sorunlar'a yazar, e-posta açıksa bildirir. Yedeği durdurmaz." />
+                <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                    <ui:Button Content="Kaydet" Icon="{ui:SymbolIcon Save24}" Appearance="Primary" Margin="0,0,8,0" Click="SavePre_Click" />
+                    <ui:Button x:Name="PreRun" Content="Şimdi kontrol et" Icon="{ui:SymbolIcon ShieldCheckmark24}" Click="RunPre_Click" />
+                </StackPanel>
+                <TextBlock x:Name="PreResult" TextWrapping="Wrap" Margin="0,10,0,0" />
+            </StackPanel>
+        </ui:Card>
+
         <TextBlock Text="E-posta bildirimleri (SMTP)" Style="{StaticResource Section}" />
         <ui:Card Padding="18">
             <StackPanel>

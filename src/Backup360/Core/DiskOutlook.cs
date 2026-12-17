@@ -44,6 +44,12 @@ public static class DiskOutlook
                 .Where(r => r.Status is "success" or "warning" && string.CompareOrdinal(r.Started, since) >= 0).ToList();
             if (usual.Count > 0) perDay = (long)(usual.Average(r => (double)r.Bytes) * runs);
         }
+        else
+        {
+            // Boyut değiştiyse (büyüyen veritabanı, farklı sıkıştırma) yedi günlük ortalama geride kalır; son başarılı
+            // çalışma daha büyükse o esas alınır. Yanılacaksa temkinli yana yanılır.
+            perDay = Math.Max(perDay, history.FirstOrDefault(r => r.Status is "success")?.Bytes ?? 0);
+        }
         if (job.OnePerDay) (perDay, runs) = ((long)recent.Average(g => g.Max(r => r.Bytes)), 1);
         // Fark yedeği durdukça dayandığı tam yedek silinmez: saklama o kadar uzar.
         var extra = job.Differential ? Math.Max(1, job.FullEveryDays) : 0;

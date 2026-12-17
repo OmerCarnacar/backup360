@@ -103,6 +103,10 @@ public partial class SettingsPage
         WorkStart.Text = work.Start;
         WorkEnd.Text = work.End;
         WorkWeekend.IsChecked = work.Weekend;
+        var pre = Preflight.Load();
+        PreOn.IsChecked = pre.Enabled;
+        PreTime.Text = pre.Time;
+        PreResult.Text = Preflight.LastSummary ?? "Henüz kontrol yapılmadı.";
 
         var s = Notifier.Load();
         MailOn.IsChecked = s.Enabled;
@@ -135,6 +139,27 @@ public partial class SettingsPage
         LoadResult.Text = "Kaydedildi. Çekirdek sınırı bundan sonra başlayan işlerde geçerlidir." +
             (moved.Count > 0 ? $" Saati mesaiye denk geldiği için mesai bitince başlayacak işler: {string.Join(", ", moved)}" : "");
         return Task.CompletedTask;
+    });
+
+    private void SavePre_Click(object sender, RoutedEventArgs e) => Ui.Guard(() =>
+    {
+        Preflight.Save(new PreflightSettings { Enabled = PreOn.IsChecked == true, Time = PreTime.Text });
+        PreTime.Text = Preflight.Load().Time;
+        PreResult.Text = PreOn.IsChecked == true ? $"Kaydedildi. Her gün {PreTime.Text} sonrasında kontrol edilecek." : "Kaydedildi. Ön kontrol kapalı.";
+        return Task.CompletedTask;
+    });
+
+    private void RunPre_Click(object sender, RoutedEventArgs e) => Ui.Guard(async () =>
+    {
+        PreRun.IsEnabled = false;
+        PreResult.Text = "Kontrol ediliyor...";
+        try
+        {
+            var (result, _) = await Task.Run(() => Preflight.RunAsync(DateTime.Now, false, CancellationToken.None, sqlWaits: Array.Empty<TimeSpan>()));
+            PreResult.Text = Preflight.Describe(result);
+        }
+        catch { PreResult.Text = "Kontrol tamamlanamadı."; throw; }
+        finally { PreRun.IsEnabled = true; }
     });
 
     private void SaveGuard_Click(object sender, RoutedEventArgs e) => Ui.Guard(async () =>

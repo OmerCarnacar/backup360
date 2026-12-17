@@ -39,7 +39,7 @@ public partial class ProblemsPage
             {
                 var last = g.OrderByDescending(p => p.Id).First();
                 var (text, brush) = Level(g.Key.Level);
-                var (advice, go) = Problems.Advice(last.Message);
+                var (advice, go) = Preflight.Advice(g.Key.Item, last.Message) ?? Problems.Advice(last.Message);
                 return (last.Id, Row: new OpenProblemRow(g.Select(p => p.Id).ToList(), When(last.Time), text, brush, g.Key.Name, g.Key.Item.Length > 0 ? g.Key.Item : "(işin tamamı)", g.Count().ToString(), Problems.Summary(last.Message), advice, go, g.Key.Kind, g.Key.RefId, last.Message));
             })
             .OrderBy(x => x.Row.Level == "Hata" ? 0 : 1).ThenByDescending(x => x.Id)

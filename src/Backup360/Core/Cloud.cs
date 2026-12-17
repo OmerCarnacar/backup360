@@ -802,6 +802,22 @@ public static class Cloud
     /// <summary>Bağlantı testinin geçici klasörü. Tek seviye: test sonunda hedefte iz kalmaz; değiştirilemez kilit uygulanmaz.</summary>
     public const string TestFolder = ".backup360-baglanti-testi";
 
+    /// <summary>
+    /// Hedefin bu an yedek kabul edip edemeyeceğine hafifçe bakar: yerel ve ağ klasöründe yazmayı dener, bulutta
+    /// oturumu ve ayarları denetler ama veri göndermez. Sorun varsa IOException.
+    /// </summary>
+    public static Task ProbeAsync(string target, CancellationToken ct) => UseAsync(target, async r =>
+    {
+        if (r is LocalRemote local) local.ProbeWrite();
+        else
+        {
+            try { await r.ListAsync("", ct); }
+            catch (DirectoryNotFoundException) { }   // hedef klasörünü ilk yedek oluşturur
+            await r.CheckAsync(ct);
+        }
+        return 0;
+    }, ct);
+
     public static async Task<ConnectionResult> TestAsync(string target, CancellationToken ct, Action<string>? step = null)
     {
         const string remoteFolder = TestFolder;

@@ -232,6 +232,23 @@ public sealed class LocalRemote(string root) : Remote
         return clean.Length == 0 ? root : Path.Combine(root, clean.Replace('/', Path.DirectorySeparatorChar));
     }
 
+    /// <summary>
+    /// Hedefe yazılabildiğini boş, kendiliğinden silinen bir dosyayla dener. Klasör henüz yoksa sürücünün bağlı
+    /// olduğuna bakılır; klasörü ilk yedek oluşturur.
+    /// </summary>
+    public void ProbeWrite()
+    {
+        if (!Directory.Exists(root))
+        {
+            var drive = Path.GetPathRoot(Path.GetFullPath(root));
+            if (!Directory.Exists(drive)) throw new IOException($"{root}: sürücü ya da paylaşım bağlı değil.");
+            return;
+        }
+        using var probe = new FileStream(Path.Combine(root, $".yazma-testi-{Guid.NewGuid():N}"), FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+        probe.WriteByte(0);
+        probe.Flush(true);
+    }
+
     public static LocalRemote Smb(TargetDefinition d)
     {
         var share = $@"\\{d.Host.Trim().Trim('\\')}\{d.Path.Trim().Replace('/', '\\').Trim('\\')}";
