@@ -903,7 +903,10 @@ public static class BackupRunner
         {
             case "mssql":
             {
-                var all = await MsSql.ListAsync(job, ct);
+                // Sunucu iş başladığında meşgulse gecelik yedek bırakılmaz: neden yazılır, beklenip yeniden denenir.
+                Task<T> Patient<T>(string what, Func<Task<T>> read) =>
+                    SqlPatience.TryAsync(read, what, SqlPatience.Waits(job), log.Write, ct, () => SqlPatience.LogActivityAsync(job, log.Write, ct));
+                var all = await Patient("veritabanı listesi", () => MsSql.ListAsync(job, ct));
                 var chosen = MsSql.Select(job, all).ToList();
                 var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
                 try
@@ -916,7 +919,7 @@ public static class BackupRunner
                 if (!job.DbAll)
                     foreach (var missing in job.DbNames.Where(n => !all.Any(d => string.Equals(d.Name, n, StringComparison.OrdinalIgnoreCase))))
                         preErrors.Add($"{missing}: veritabanı sunucuda bulunamadı");
-                var dir = await MsSql.BackupFolderAsync(job, ct);
+                var dir = await Patient("yedek klasörü", () => MsSql.BackupFolderAsync(job, ct));
                 // Önceki çalışmalardan kalan ara yedekler diski doldurur; yenisi alınmadan önce silinir.
                 try
                 {
@@ -939,7 +942,7 @@ public static class BackupRunner
                 var compress = false;
                 if (job.LowImpact)
                 {
-                    compress = await MsSql.SupportsCompressionAsync(job, ct);
+                    compress = await Patient("sunucu sürümü", () => MsSql.SupportsCompressionAsync(job, ct));
                     log.Write($"  Düşük etki modu: sıkıştırma en çok {Archiver.LowImpactThreads}, arşiv doğrulama en çok {Archiver.LowImpactVerifyThreads} çekirdekle" +
                         (compress ? "; SQL Server yedeği sunucuda sıkıştırılıyor." : "; bu SQL Server sürümü (Express) yedek sıkıştırmayı desteklemiyor, sunucuda sıkıştırılmadan alınıyor."));
                 }

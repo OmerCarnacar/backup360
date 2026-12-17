@@ -79,6 +79,7 @@ public static class MsSql
             Encrypt = SqlConnectionEncryptOption.Optional,
             TrustServerCertificate = true,
             ConnectTimeout = 20,
+            CommandTimeout = SqlPatience.QuerySeconds,   // varsayılan 30 saniye meşgul sunucuda yetmiyor
             MultiSubnetFailover = j.DbMultiSubnet,
             ApplicationName = "Backup360",
             Pooling = false,
@@ -387,7 +388,8 @@ public static class MsSql
     /// <summary>Komutu çalıştırırken ayrı bağlantıdan sunucunun bildirdiği yüzdeyi izler.</summary>
     private static async Task RunWithProgressAsync(Job j, string sql, string path, Action<int>? percent, CancellationToken ct)
     {
-        await using var c = await OpenAsync(j, ct);
+        // Yalnızca bağlantı yeniden denenir; yarıda kalan yedek komutu tekrarlanmaz.
+        await using var c = await SqlPatience.TryAsync(() => OpenAsync(j, ct), "bağlantı", new[] { TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60) }, _ => { }, ct);
         await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 0 };
         cmd.Parameters.AddWithValue("@p", path);
         var spid = c.ServerProcessId;

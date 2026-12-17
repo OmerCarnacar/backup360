@@ -76,7 +76,9 @@ public static class Problems
             }, GoJob);
         if (Has("Zamanlanmış görevler başlatılamıyor"))
             return ("Windows parolası değişmiş ya da hesabın toplu iş hakkı kaldırılmış; hiçbir zamanlanmış yedek çalışmıyor. Ayarlar → Zamanlanmış yedekler bölümünden Windows parolasını yeniden girin.", GoSettings);
-        if (Has("diskinde yer yetersiz", "diski dolmak üzere"))
+        if (Has("SQL Server yanıt vermedi", "Execution Timeout Expired"))
+            return ("SQL Server iş başladığında meşguldü ya da ulaşılamıyordu; yedek alınmadı. İşi yeniden çalıştırın. Canlı Günlük'te o anda sunucuda çalışan işlemler yazar; aynı saatte bakım, dizin yenileme ya da başka bir yedek varsa işin saatini değiştirin.", GoRetry);
+        if (Has("diskinde yer yetersiz", "diski dolmak üzere", "diski dolacak"))
             return ("Diskte yer açın: gereksiz dosyaları ya da eski yedekleri silin, işlerin saklanacak yedek sayısını azaltın veya Ayarlar'dan geçici klasörü daha boş bir diske alın. Alan açılınca kayıt kendiliğinden kapanır.", GoSettings);
         if (Has("Ayar yedeği alınamadı"))
             return ("Programın ayar yedeği alınamadı. Ayarlar sayfasındaki Ayar yedeği bölümünde klasörü ya da hedefi ve kurtarma parolasını kontrol edip \"Şimdi al\" ile deneyin.", GoSettings);

@@ -292,6 +292,48 @@ public class DatabaseTests
     }
 
     [Fact]
+    public async Task Busy_sql_server_is_retried_and_permanent_errors_are_not()
+    {
+        async Task<int> Run(string sql, int timeout)
+        {
+            await using var c = new SqlConnection(Cs("master"));
+            await c.OpenAsync();
+            await using var cmd = new SqlCommand(sql, c) { CommandTimeout = timeout };
+            return Convert.ToInt32(await cmd.ExecuteScalarAsync());
+        }
+        var waits = new[] { TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(50) };
+        var lines = new List<string>();
+
+        // İlk iki deneme süre aşımına uğrar, üçüncüsü yanıt alır: iş sürer.
+        int calls = 0, looked = 0;
+        Assert.Equal(7, await SqlPatience.TryAsync(() => ++calls < 3 ? Run("WAITFOR DELAY '00:00:05'; SELECT 1", 1) : Run("SELECT 7", 30), "veritabanı listesi", waits, lines.Add, default,
+            () => { looked++; return Task.CompletedTask; }));
+        Assert.Equal((3, 1), (calls, looked));
+        Assert.Equal(2, lines.Count(l => l.Contains("yeniden denenecek")));
+        Assert.Contains(lines, l => l.Contains("(3. deneme); iş sürüyor"));
+
+        // Hiç yanıt yoksa anlaşılır hata; kalıcı hata (yanlış nesne) hiç beklemeden bildirilir.
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(() => SqlPatience.TryAsync(() => Run("WAITFOR DELAY '00:00:05'; SELECT 1", 1), "veritabanı listesi", waits, _ => { }, default));
+        Assert.Contains("SQL Server yanıt vermedi: veritabanı listesi, 3 denemede", e.Message);
+        Assert.Contains("meşguldü", Problems.Advice(e.Message).Text);
+        calls = 0;
+        await Assert.ThrowsAsync<SqlException>(() => SqlPatience.TryAsync(() => { calls++; return Run("SELECT x FROM olmayan_tablo", 30); }, "x", waits, _ => { }, default));
+        Assert.Equal(1, calls);
+
+        // Günlük iş yaklaşık yarım saat sabreder, sık çalışan iş kısa.
+        Assert.Equal(33, SqlPatience.Waits(new Job { Schedule = new Schedule { Type = "daily" } }).Sum(w => w.TotalMinutes));
+        Assert.True(SqlPatience.Waits(new Job { Schedule = new Schedule { Type = "minutes", Interval = 15 } }).Sum(w => w.TotalMinutes) < 2);
+
+        // O sırada çalışan işlem günlüğe yazılır.
+        var busy = Run("WAITFOR DELAY '00:00:04'; SELECT 1", 30);
+        await Task.Delay(1000);
+        lines.Clear();
+        await SqlPatience.LogActivityAsync(new Job { DbServer = LocalDb }, lines.Add, default);
+        Assert.Contains(lines, l => l.Contains("WAITFOR"));
+        await busy;
+    }
+
+    [Fact]
     public async Task Database_sizes_list_data_log_and_growth()
     {
         using var s = new Sandbox();
