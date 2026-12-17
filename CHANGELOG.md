@@ -1,3 +1,18 @@
+## 2026.12.17.0939
+
+### Eklendi
+- Ayarlar sayfasında "Sunucu yükü" bölümü. "En fazla kullanılacak çekirdek" sınırı sıkıştırma, doğrulama ve programın kendi işleri için geçerli; aynı anda çalışan işlerin toplamı bu sınırı aşmıyor. SQL Server kurulu bilgisayarda varsayılan 2, diğerlerinde sınır yok
+- Mesai koruması (isteğe bağlı, varsayılan kapalı): belirlenen saatlerde zamanlanmış ya da kaçırılmış yedek kendiliğinden başlamıyor, mesai bitince başlıyor. Ertelenen iş kartta, Pano'da ve Sorunlar'da görünüyor. Elle başlatırken soruluyor ama engellenmiyor; SQL log yedekleri ertelenmiyor
+- Hiç yedek alamadan hatayla biten günlük ve haftalık iş, saatinden sonraki altı saat içinde en çok iki kez kendiliğinden yeniden deneniyor
+
+### Değişti
+- SQL Server kurulu bilgisayarda yedek süreci ve sıkıştırma araçları en düşük öncelikle çalışıyor ve SQL yedeği her zaman sunucuda sıkıştırılarak alınıyor (Express sürümü hariç). Önceden sunucuda sıkıştırma yalnızca düşük etki modunda yapılıyordu
+
+### Düzeltildi
+- SQL Server'ın sıkıştırdığı yedekler yeniden sıkıştırılmıyor: 7z, zip ve rar arşivine olduğu gibi konuyor, diğer biçimlerde en hızlı seviye kullanılıyor. Önceden seçilen seviyeyle yeniden sıkıştırılıyor, sunucunun işlemcisi dakikalarca doluyor ve dosya neredeyse hiç küçülmüyordu
+- Bir hedefin, veritabanının ya da eski yedek silme işleminin hatası çalışmanın kalanını durdurmuyor; geçici hatayla alınamayan veritabanları çalışmanın sonunda bir kez daha deneniyor
+- Hedefe gönderilemeyen log yedeği silinmiyor, sonraki çalışmada gönderiliyor. Önceden log zincirinde boşluk kalabiliyordu
+
 ## 2026.12.17.0843
 
 ### Eklendi
