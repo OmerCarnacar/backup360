@@ -1,3 +1,12 @@
+## 2026.12.17.0843
+
+### Eklendi
+- SQL Server yanıt vermediğinde o an sunucuda çalışan işlemler, ne kadar süredir çalıştıkları ve neyin neyi engellediği günlüğe yazılıyor
+
+### Düzeltildi
+- İş başladığında SQL Server meşgulse ya da kısa süre ulaşılamıyorsa yedek iptal edilmiyor, yeniden deneniyor: günlük ve haftalık işler yarım saatten uzun süre, sık çalışan ve elle başlatılan işler yaklaşık bir buçuk dakika bekliyor. Önceden 30 saniye yanıt alınamayınca bütün yedek bırakılıyordu
+- SQL Server yanıt vermediğinde hata iletisi Türkçe ve Sorunlar sayfası ne yapılacağını söylüyor
+
 ## 2026.12.16.1343
 
 ### Eklendi
