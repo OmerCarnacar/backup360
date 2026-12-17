@@ -100,7 +100,7 @@ public class RestoreTests
     [Fact]
     public void Chain_builds_full_diff_and_logs_in_order()
     {
-        var job = new Job { Mode = "database", DbEngine = "mssql" };
+        var job = new Job { Mode = "database", DbEngine = "mssql", DbCopyOnly = false };
         RestorePoint P(string item, string stamp) => new(job, "g", "f", item + stamp, true, item, stamp, "7z", 1, "");
         var all = new[]
         {

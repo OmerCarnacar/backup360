@@ -490,7 +490,8 @@ public static class TaskPlanner
         static DateTime? When(RunRecord r) =>
             DateTime.TryParse(r.Started, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d : null;
         // O saatten beri başlamış bir çalışma varsa saat kaçmamıştır; yarıda kaldıysa WasInterrupted sürdürür.
-        return !Db.RecentRuns().Any(r => r.Kind == kind && r.RefId == refId && When(r) >= due.AddMinutes(-1));
+        // Yalnızca bu işin çalışmalarına bakılır: ortak listede 15 dakikada bir çalışan bir iş, haftalık işin kaydını birkaç günde dışarı iter.
+        return !Db.RunsOf(kind, refId, 200).Any(r => When(r) >= due.AddMinutes(-1));
     }
 
     /// <summary>
@@ -500,7 +501,7 @@ public static class TaskPlanner
     /// </summary>
     public static bool WasInterrupted(string kind, long refId, DateTime now)
     {
-        var runs = Db.RecentRuns().Where(r => r.Kind == kind && r.RefId == refId).ToList();
+        var runs = Db.RunsOf(kind, refId);
         if (runs.Count == 0) return false;
         if (!DateTime.TryParse(runs[0].Started, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var started)
             || now - started > TimeSpan.FromDays(7)) return false;
@@ -515,6 +516,20 @@ public static class TaskPlanner
     /// <summary>Saati kaçmış yedek işleri.</summary>
     public static List<Job> Overdue(DateTime now) =>
         Db.Jobs().Where(j => Missed(JobTask(j.Id), j.Schedule, "job", j.Id, now)).ToList();
+
+    /// <summary>
+    /// Zamanlanmış çalışması hiçbir yedek alamadan hatayla biten işler: o andaki bir arıza (meşgul sunucu, kapalı
+    /// paylaşım, kopuk ağ) bir sonraki geceyi beklemesin. Saatinden sonraki altı saat içinde, hatadan en az yarım saat
+    /// sonra ve en çok iki kez yeniden başlatılır. Bozuk yedek, fidye şüphesi ve kullanıcının durdurması yinelenmez.
+    /// </summary>
+    public static List<Job> FailedToRetry(DateTime now) => Db.Jobs().Where(j =>
+    {
+        if (LastDue(j.Schedule, now) is not { } due || now - due > TimeSpan.FromHours(6)) return false;
+        static DateTime When(string? text) => DateTime.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d : DateTime.MinValue;
+        var runs = Db.RunsOf("job", j.Id).Where(r => When(r.Started) >= due.AddMinutes(-1)).ToList();
+        if (runs.Count is 0 or > 2 || runs.Any(r => r.Status != "failed" || r.Bytes > 0 || r.Detail == Db.Interrupted)) return false;
+        return now - When(runs[0].Ended) >= TimeSpan.FromMinutes(30);
+    }).ToList();
 
     /// <summary>Yarıda kalmış, kaldığı yerden sürdürülecek yedek işleri.</summary>
     public static List<Job> Interrupted(DateTime now) =>

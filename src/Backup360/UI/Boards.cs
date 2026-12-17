@@ -162,6 +162,7 @@ public abstract class JobsPageBase : BoardPage
         {
             var last = Db.LastRun("job", j.Id);
             var (status, color) = Fmt.Status(last?.Status);
+            if (WorkHours.DeferredUntil(j, DateTime.Now) is { } until) (status, color) = ($"Ertelendi: {until:HH\\:mm}", Fmt.Warning);
             var (icon, accent) = Look(j);
             var uncompressed = j.Mode is "mirror" or "sync" || (j.Mode == "dated" && j.DatedOutput == "folder");
             var kind = j.Mode == "database" ? EngineNames[j.DbEngine] : j.Mode == "dated" && !j.UseDateFolder ? "Alt klasörler ayrı" : ModeNames.GetValueOrDefault(j.Mode, j.Mode);
@@ -175,7 +176,7 @@ public abstract class JobsPageBase : BoardPage
             chips.AddRange(j.Targets.Take(2).Select(t => Cloud.IsLocalPath(t) ? "Yerel klasör" : t));
             var actions = new[]
             {
-                new CardAction("Şimdi çalıştır", WUI.SymbolRegular.Play24, new RelayCommand(() => StartRun("job", j.Id, j.Name))),
+                new CardAction("Şimdi çalıştır", WUI.SymbolRegular.Play24, new RelayCommand(() => Ui.Guard(async () => { if (await Ui.ConfirmWorkHours(j)) StartRun("job", j.Id, j.Name); }))),
                 new CardAction("Düzenle", WUI.SymbolRegular.Edit24, new RelayCommand(() => Ui.Guard(() => EditAsync(j)))),
                 j.Mode == "sync"
                     ? new CardAction("Farkları göster", WUI.SymbolRegular.BranchCompare24, new RelayCommand(() => new DiffWindow(j) { Owner = OwnerWindow }.ShowDialog()))
@@ -193,7 +194,8 @@ public abstract class JobsPageBase : BoardPage
 
     private async Task RunGroupAsync(string group)
     {
-        if (await Ui.Confirm($"\"{group}\" grubundaki işler sırayla çalıştırılsın mı?")) Launcher.StartGroup(group);
+        if (!await Ui.Confirm($"\"{group}\" grubundaki işler sırayla çalıştırılsın mı?")) return;
+        if (await Ui.ConfirmWorkHours(Db.Jobs().Where(j => string.Equals(j.Group, group, StringComparison.OrdinalIgnoreCase)).ToArray())) Launcher.StartGroup(group);
     }
 
     private async Task EditAsync(Job job)

@@ -434,6 +434,9 @@ public static class Ui
     public static Task Info(string text, string title = "Backup360") => Box(title, text, null, "Tamam");
     public static async Task<bool> Confirm(string text) => await Box("Backup360", text, "Evet", "Vazgeç") == WUI.MessageBoxResult.Primary;
 
+    /// <summary>Mesai saatinde elle başlatmadan önce sorar; mesai koruması kapalıysa ya da mesai dışındaysa sormaz.</summary>
+    public static async Task<bool> ConfirmWorkHours(params Job[] jobs) => WorkHours.ManualWarning(jobs, DateTime.Now) is not { } text || await Confirm(text);
+
     /// <summary>İki seçenekli soru; ilk seçenek seçilirse true.</summary>
     public static async Task<bool> Choose(string title, string text, string yes, string no) => await Box(title, text, yes, no) == WUI.MessageBoxResult.Primary;
 

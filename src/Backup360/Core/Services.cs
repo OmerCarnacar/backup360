@@ -53,6 +53,21 @@ public static class Notifier
         await client.DisconnectAsync(true, ct);
     }
 
+    /// <summary>Uyarı e-postası, ağın o anki kesintisi yüzünden kaybolmasın: birkaç kez denenir.</summary>
+    private static async Task DeliverAsync(SmtpSettings s, string subject, string body)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            try { await SendAsync(s, subject, body, cts.Token); return; }
+            catch (Exception e) when (attempt < 3 && e is IOException or System.Net.Sockets.SocketException or OperationCanceledException or TimeoutException)
+            {
+                if (attempt >= 3) throw;
+                await Task.Delay(BackupRunner.RetryPause(attempt * 20));
+            }
+        }
+    }
+
     public static bool ShouldNotify(SmtpSettings s, string status) =>
         s.Enabled && status switch { "failed" or "corrupt" or "ransomware" => true, "warning" => s.OnWarning, "success" => s.OnSuccess, _ => false };
 
@@ -70,8 +85,7 @@ public static class Notifier
                 .AppendLine($"Zaman     : {DateTime.Now:yyyy-MM-dd HH:mm:ss}")
                 .AppendLine().AppendLine(message)
                 .AppendLine().AppendLine("İş yeniden başarıyla bitince uyarı kendiliğinden kapanır.").ToString();
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            await SendAsync(settings, $"[Backup360] YEDEK GECİKTİ: {name}", body, cts.Token);
+            await DeliverAsync(settings, $"[Backup360] YEDEK GECİKTİ: {name}", body);
             log?.Invoke("E-posta bildirimi gönderildi.");
         }
         catch (Exception e) when (e is not OutOfMemoryException)
@@ -95,8 +109,7 @@ public static class Notifier
                 .AppendLine($"Zaman     : {DateTime.Now:yyyy-MM-dd HH:mm:ss}")
                 .AppendLine().AppendLine(issue.Message)
                 .AppendLine().AppendLine("Alan açılınca uyarı kendiliğinden kapanır.").ToString();
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            await SendAsync(settings, $"[Backup360] {(serious ? "DİSK ALANI YETERSİZ" : "Disk dolmak üzere")}: {issue.Root}", body, cts.Token);
+            await DeliverAsync(settings, $"[Backup360] {(serious ? "DİSK ALANI YETERSİZ" : "Disk dolmak üzere")}: {issue.Root}", body);
             log?.Invoke("E-posta bildirimi gönderildi.");
         }
         catch (Exception e) when (e is not OutOfMemoryException)
@@ -122,8 +135,7 @@ public static class Notifier
                 .AppendLine($"Süre     : {(long)seconds} sn")
                 .AppendLine($"Aktarılan: {bytes / 1048576.0:0.0} MB")
                 .AppendLine().AppendLine("Ayrıntı:").AppendLine(detail).ToString();
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            await SendAsync(settings, $"[Backup360] {label}: {name}", body, cts.Token);
+            await DeliverAsync(settings, $"[Backup360] {label}: {name}", body);
             log?.Invoke("E-posta bildirimi gönderildi.");
         }
         catch (Exception e) when (e is not OutOfMemoryException)

@@ -195,6 +195,11 @@ public static class Cloud
             ct.ThrowIfCancellationRequested();
             throw new RemoteException($"{target}: {Explain(e.Message)}", e);
         }
+        catch (OperationCanceledException e) when (!ct.IsCancellationRequested)
+        {
+            // Kullanıcı durdurmadı: ağ katmanının zaman aşımıdır, "iptal edildi" diye kaydedilmemeli.
+            throw new RemoteException($"{target}: Bağlantı yanıt vermedi (zaman aşımı).", e);
+        }
         finally
         {
             try { await remote.DisposeAsync(); } catch (Exception e) when (e is not OutOfMemoryException) { }
@@ -203,20 +208,30 @@ public static class Cloud
 
     private static bool Permanent(Exception e) =>
         e is UnauthorizedAccessException or FileNotFoundException or ArgumentException ||
+        (e is IOException && (e.HResult & 0xFFFF) is 0x70 or 0x27) ||   // disk dolu: beklemekle açılmaz
         new[] { "invalid_grant", "invalid_client", "storageQuotaExceeded", "accessNotConfigured", "HTTP 401", "kabul edilmedi" }.Any(k => e.Message.Contains(k, StringComparison.OrdinalIgnoreCase));
 
-    private static async Task RetryAsync(Func<Task> work, CancellationToken ct)
+    /// <summary>Tek tek dosya aktarımında kısa beklenir: binlerce dosyada uzun beklemeler toplanır.</summary>
+    private static readonly int[] FileWaits = { 2, 4 };
+
+    /// <summary>Yedek arşivinde daha sabırlı beklenir: ağın ya da paylaşımın birkaç dakikalık kesintisi gecelik yedeği düşürmesin.</summary>
+    private static readonly int[] ArchiveWaits = { 5, 30, 120 };
+
+    private static async Task RetryAsync(Func<Task> work, CancellationToken ct, int[]? waits = null, Action<string>? note = null)
     {
-        for (var attempt = 1; ; attempt++)
+        waits ??= FileWaits;
+        for (var attempt = 0; ; attempt++)
         {
             try
             {
                 await work();
                 return;
             }
-            catch (Exception e) when (e is not OperationCanceledException && attempt < 3 && !Permanent(e))
+            // İptal isteği yokken gelen iptal hatası gerçekte bir zaman aşımıdır.
+            catch (Exception e) when (!ct.IsCancellationRequested && attempt < waits.Length && !Permanent(e))
             {
-                await Task.Delay(TimeSpan.FromSeconds(attempt * 2), ct);
+                note?.Invoke($"  not: gönderim yarıda kaldı, {waits[attempt]} saniye sonra yeniden denenecek ({attempt + 1}/{waits.Length}): {Explain(e.Message)}");
+                await Task.Delay(BackupRunner.RetryPause(waits[attempt]), ct);
             }
         }
     }
@@ -515,11 +530,12 @@ public static class Cloud
         var size = new FileInfo(localFile).Length;
         var meter = new Meter(stats) { Total = size, FilesTotal = 1 };
         var progress = meter.Track(name, size);
-        await RetryAsync(() => r.UploadAsync(localFile, path, progress, ct), ct);
+        await RetryAsync(() => r.UploadAsync(localFile, path, progress, ct), ct, ArchiveWaits, log);
         meter.Done(name, size);
 
         var disk = r as LocalRemote;
-        var info = await r.StatAsync(path, disk == null, ct);
+        RemoteItem? info = null;
+        await RetryAsync(async () => info = await r.StatAsync(path, disk == null, ct), ct);
         if (info == null || info.Size != size) throw new IOException("yüklenen dosya doğrulanamadı: hedefteki boyut farklı.");
         var stored = info.Md5;
         if (disk != null)
@@ -565,12 +581,16 @@ public static class Cloud
         return result;
     }, ct);
 
-    /// <summary>Klasördeki dosyaların boyut ve (sağlayıcı veriyorsa) MD5 değerlerini okur. Klasör yoksa boş döner.</summary>
-    public static Task<Dictionary<string, (long Size, string Md5)>> ListHashesAsync(string target, string folder, CancellationToken ct) => UseAsync(target, async r =>
+    /// <summary>
+    /// Klasördeki dosyaların boyut ve (sağlayıcı veriyorsa) MD5 değerlerini okur. Klasör yoksa boş döner.
+    /// Disk ve ağ paylaşımında MD5 için her dosya baştan sona okunur; yalnızca liste gerekiyorsa
+    /// <paramref name="readFiles"/> kapatılır, yoksa yüzlerce GB boşuna okunur.
+    /// </summary>
+    public static Task<Dictionary<string, (long Size, string Md5)>> ListHashesAsync(string target, string folder, CancellationToken ct, bool readFiles = true) => UseAsync(target, async r =>
     {
         var map = new Dictionary<string, (long Size, string Md5)>();
         // Bazı sağlayıcılar aynı adı iki kez barındırabilir; ilk gelen esas alınır.
-        foreach (var item in await r.ListTreeAsync(folder, true, ct))
+        foreach (var item in await r.ListTreeAsync(folder, readFiles || r is not LocalRemote, ct))
             if (!item.IsDir) map.TryAdd(item.Path, (item.Size, item.Md5));
         return map;
     }, ct);
@@ -618,6 +638,9 @@ public static class Cloud
         }
     }
 
+    /// <summary>Bu kadar süredir yazılmayan yarım kopya artık sürmüyordur.</summary>
+    private static readonly TimeSpan PartialAge = TimeSpan.FromDays(1);
+
     /// <summary>
     /// Her öğe ve format için son N yedeği bırakır. Yalnızca Backup360'ın ad kalıbına uyan dosyalar
     /// silinir; "yalnızca değişenler" açıkken değişmeyen klasörün tek yedeği de böylece korunur.
@@ -630,7 +653,15 @@ public static class Cloud
             var cutoff = keepDays > 0 ? DateTime.Now.AddDays(-keepDays) : DateTime.MinValue;
             bool Old(string stamp) => DateTime.ParseExact(stamp, "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) < cutoff;
             var pattern = new Regex($@"^(?:\d{{4}}-\d{{2}}-\d{{2}}/|\d{{2}}-\d{{2}}-\d{{4}}_\d{{2}}_\d{{2}}/)?(?<item>.+)_(?<stamp>\d{{8}}-\d{{6}})\.{Regex.Escape(extension)}$", RegexOptions.CultureInvariant);
-            var old = (await r.ListTreeAsync(folder, false, ct)).Where(i => !i.IsDir)
+            var all = await r.ListTreeAsync(folder, false, ct);
+            // Elektrik kesilince ya da süreç zorla kapanınca yarım kalan kopyalar hiçbir yedeğe ait değildir ve diski doldurur.
+            foreach (var half in all.Where(i => !i.IsDir && i.Path.EndsWith(Web.Partial, StringComparison.OrdinalIgnoreCase) && i.Modified < DateTime.UtcNow - PartialAge))
+            {
+                try { await r.DeleteAsync(Remote.Join(folder, half.Path), false, ct); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
+                log?.Invoke($"  yarım kalmış kopya silindi: {target}:{Remote.Join(folder, half.Path)} ({half.Size / 1073741824.0:0.##} GB)");
+            }
+            var old = all.Where(i => !i.IsDir)
                 .Select(i => (i.Path, Match: pattern.Match(i.Path)))
                 .Where(x => x.Match.Success)
                 .Select(x =>

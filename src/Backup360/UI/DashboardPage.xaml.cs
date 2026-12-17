@@ -240,7 +240,9 @@ public partial class DashboardPage
         DateTime? Next(string task) => times.TryGetValue(task, out var t) ? t.Next : null;
         var jobs = Db.Jobs();
         var list = new List<UpcomingVm>();
-        list.AddRange(jobs.Where(j => j.Schedule.Type != "none").Select(j => new UpcomingVm(j.Name, $"{j.Group} · {j.Schedule.Describe()}", Next(TaskPlanner.JobTask(j.Id)), Window(j.Schedule))));
+        list.AddRange(jobs.Where(j => j.Schedule.Type != "none").Select(j => WorkHours.DeferredUntil(j, DateTime.Now) is { } until
+            ? new UpcomingVm(j.Name, $"{j.Group} · Mesai nedeniyle ertelendi", until, TimeSpan.FromHours(24))
+            : new UpcomingVm(j.Name, $"{j.Group} · {j.Schedule.Describe()}", Next(TaskPlanner.JobTask(j.Id)), Window(j.Schedule))));
         list.AddRange(Db.Rules().Where(r => r.Schedule.Type != "none").Select(r => new UpcomingVm(r.Name, $"{r.Group} · {r.Schedule.Describe()}", Next(TaskPlanner.RuleTask(r.Id)), Window(r.Schedule))));
         _upcoming = list.OrderBy(u => u.SortKey).ToList();
         Upcoming.ItemsSource = _upcoming;

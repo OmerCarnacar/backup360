@@ -113,11 +113,14 @@ public static class Web
         }
     }
 
+    /// <summary>Yazılması bitmemiş dosyanın geçici uzantısı.</summary>
+    public const string Partial = ".b360indir";
+
     /// <summary>Akışı önce geçici ada yazar; yarım kalan indirme hedef dosyayı bozmaz.</summary>
     public static async Task SaveAsync(Stream body, string local, Action<long>? progress, DateTime? modifiedUtc, CancellationToken ct)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(local))!);
-        var temp = local + ".b360indir";
+        var temp = local + Partial;
         try
         {
             await using (var file = File.Create(temp)) await CopyAsync(body, file, progress, ct);
@@ -250,8 +253,17 @@ public sealed class LocalRemote(string root) : Remote
     private static extern int WNetAddConnection2(ref NetResource resource, string? password, string? user, int flags);
 
     private static RemoteItem Map(FileSystemInfo e, string path, bool hash, CancellationToken ct = default) => e is FileInfo f
-        ? new RemoteItem(path, f.Length, false, f.LastWriteTimeUtc, hash ? BackupAudit.Md5Of(f.FullName, null, ct) : "")
+        ? new RemoteItem(path, f.Length, false, f.LastWriteTimeUtc, hash ? Md5OrEmpty(f, ct) : "")
         : new RemoteItem(path, 0, true, e.LastWriteTimeUtc, "");
+
+    /// <summary>O an başka bir işin yazdığı ya da az önce sildiği dosya listenin tamamını düşürmez; okuma hatası ise bildirilir.</summary>
+    private static string Md5OrEmpty(FileInfo f, CancellationToken ct)
+    {
+        if (f.Name.EndsWith(Web.Partial, StringComparison.OrdinalIgnoreCase)) return "";
+        try { return BackupAudit.Md5Of(f.FullName, null, ct); }
+        catch (FileNotFoundException) { return ""; }
+        catch (IOException e) when ((e.HResult & 0xFFFF) is 32 or 33) { return ""; }
+    }
 
     public override Task<List<RemoteItem>> ListAsync(string path, CancellationToken ct) => Task.Run(() =>
     {
@@ -274,6 +286,8 @@ public sealed class LocalRemote(string root) : Remote
         }
         var start = new DirectoryInfo(Full(path));
         if (start.Exists) Walk(start, "", 1);
+        // Takılı olmayan disk ya da kapalı paylaşım "boş klasör" değildir: denetim tüm yedekleri kayıp sanırdı.
+        else if (Path.GetPathRoot(start.FullName) is { Length: > 0 } drive && !Directory.Exists(drive)) throw new IOException($"Hedefe ulaşılamıyor: {drive}");
         return result;
     }, ct);
 

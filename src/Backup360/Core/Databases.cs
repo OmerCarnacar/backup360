@@ -7,6 +7,9 @@ namespace Backup360.Core;
 /// <summary>Yedek veya kaynak veritabanı bozuk: normal bir bağlantı hatasından ayrı bildirilir.</summary>
 public sealed class BackupCorruptException(string message, Exception? inner = null) : IOException(message, inner);
 
+/// <summary>Yedek alındı ama bu bilgisayardan okunamıyor: ayar sorunudur, yinelemek yalnızca sunucuyu yorar.</summary>
+public sealed class BackupUnreachableException(string message) : IOException(message);
+
 public static class BackupHealth
 {
     // 3043: yedeklenirken bozuk sayfa · 3183/3189/3241-3243/3256: bozuk yedek kümesi · 823/824: disk veya sayfa bozulması
@@ -417,7 +420,8 @@ public static class MsSql
                 await Task.Delay(700, ct);
             }
         }
-        catch (SqlException) { }   // Yüzde bilgisi yoksa yedek yine sürer; pano kayan çubuk gösterir.
+        // Yüzde bilgisi yoksa yedek yine sürer; izleme bağlantısının hiçbir hatası alınmış yedeği başarısız yapmamalı.
+        catch (Exception e) when (e is not (OperationCanceledException or OutOfMemoryException)) { }
     }
 
     public static Task BackupAsync(Job j, DbInfo db, string type, bool copyOnly, string path, Action<int>? percent, CancellationToken ct, bool compress = false)
@@ -445,6 +449,26 @@ public static class MsSql
         await using var c = await OpenAsync(j, ct);
         await using var cmd = new SqlCommand("SELECT CAST(SERVERPROPERTY('EngineEdition') AS int)", c);
         return SupportsCompression(Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)));
+    }
+
+    /// <summary>
+    /// Yedek dosyasını SQL Server sıkıştırmış mı? Ayara değil yedeğin başlığına bakılır: sunucunun "varsayılan olarak
+    /// sıkıştır" ayarı da dosyayı sıkıştırabilir. Şifreli yedek de yeniden sıkışmaz.
+    /// </summary>
+    public static async Task<bool> IsCompressedAsync(Job j, string path, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(j, ct);
+        await using var cmd = new SqlCommand("RESTORE HEADERONLY FROM DISK = @p", c) { CommandTimeout = 300 };
+        cmd.Parameters.AddWithValue("@p", path);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return false;
+        for (var i = 0; i < r.FieldCount; i++)
+        {
+            if (r.IsDBNull(i)) continue;
+            if (r.GetName(i).Equals("Compressed", StringComparison.OrdinalIgnoreCase) && Convert.ToInt32(r.GetValue(i)) != 0) return true;
+            if (r.GetName(i).Equals("EncryptorType", StringComparison.OrdinalIgnoreCase) && r.GetValue(i).ToString() is { Length: > 0 }) return true;
+        }
+        return false;
     }
 
     /// <summary>EngineEdition 4 = Express; diğer sürümler (Standard, Enterprise, Developer, bulut) sıkıştırır.</summary>
@@ -540,7 +564,15 @@ public static class MsSql
                 var isLog = files[i].EndsWith(".trn", StringComparison.OrdinalIgnoreCase);
                 var options = new List<string> { "CHECKSUM", "NORECOVERY" };
                 if (i == 0) options.AddRange(moves);
-                await RunWithProgressAsync(j, $"RESTORE {(isLog ? "LOG" : "DATABASE")} {db} FROM DISK = @p WITH {string.Join(", ", options)}", files[i], percent, ct);
+                try { await RunWithProgressAsync(j, $"RESTORE {(isLog ? "LOG" : "DATABASE")} {db} FROM DISK = @p WITH {string.Join(", ", options)}", files[i], percent, ct); }
+                catch (SqlException e) when (isLog && e.Errors.Cast<SqlError>().Any(x => x.Number == 4326))
+                {
+                    // Tam yedek sürerken alınmış log yedeği: içindekiler tam yedekte zaten var, atlanır.
+                }
+                catch (SqlException e) when (isLog && e.Errors.Cast<SqlError>().Any(x => x.Number == 4305))
+                {
+                    throw new InvalidOperationException($"Log yedekleri arasında boşluk var; {Path.GetFileName(files[i])} uygulanamadı. Daha eski bir log noktasını ya da tam yedeği seçin. ({e.Message})", e);
+                }
             }
             await using (var finish = new SqlCommand($"RESTORE DATABASE {db} WITH RECOVERY", c) { CommandTimeout = 0 }) await finish.ExecuteNonQueryAsync(ct);
             await using (var check = new SqlCommand($"DBCC CHECKDB ({db}) WITH NO_INFOMSGS, ALL_ERRORMSGS", c) { CommandTimeout = 0 }) await check.ExecuteNonQueryAsync(ct);

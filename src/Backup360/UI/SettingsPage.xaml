@@ -39,6 +39,31 @@
             </StackPanel>
         </ui:Card>
 
+        <TextBlock Text="Sunucu yükü" Style="{StaticResource Section}" />
+        <ui:Card Padding="18" VerticalContentAlignment="Top">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="En fazla kullanılacak çekirdek (0 = sınırsız)" VerticalAlignment="Center" Margin="0,0,10,0" />
+                    <ui:NumberBox x:Name="CpuCores" Minimum="0" Maximum="256" Width="130" />
+                </StackPanel>
+                <TextBlock x:Name="CpuHint" Style="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,14" />
+                <ui:ToggleSwitch x:Name="WorkOn" Content="Mesai koruması: yedekler bu saatlerde kendiliğinden başlamasın" />
+                <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                    <ui:TextBox x:Name="WorkStart" Width="90" PlaceholderText="08:00" />
+                    <TextBlock Text="ile" VerticalAlignment="Center" Margin="10,0" />
+                    <ui:TextBox x:Name="WorkEnd" Width="90" PlaceholderText="19:00" />
+                    <TextBlock Text="arası" VerticalAlignment="Center" Margin="10,0,20,0" />
+                    <CheckBox x:Name="WorkWeekend" Content="Hafta sonu da geçerli" />
+                </StackPanel>
+                <TextBlock Style="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"
+                           Text="Saati gelen ya da kaçırılan yedek atlanmaz: ertelendiği iş kartında ve Sorunlar'da görünür, mesai bitince başlar. SQL log yedekleri ertelenmez. Elle başlatma engellenmez, yalnızca sorulur. Başlamış yedek kesilmez." />
+                <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                    <ui:Button Content="Kaydet" Icon="{ui:SymbolIcon Save24}" Appearance="Primary" Click="SaveLoad_Click" />
+                </StackPanel>
+                <TextBlock x:Name="LoadResult" TextWrapping="Wrap" Margin="0,10,0,0" />
+            </StackPanel>
+        </ui:Card>
+
         <TextBlock Text="E-posta bildirimleri (SMTP)" Style="{StaticResource Section}" />
         <ui:Card Padding="18">
             <StackPanel>

@@ -76,6 +76,8 @@ public static class Proc
         {
             // Öncelik verilemezse (süreç hemen bittiyse ya da yetki yoksa) iş normal öncelikle sürer.
             try { p.PriorityClass = level; } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
+            // Öncelik verilen araçlar ağır işlerdir (7-Zip, WinRAR); arayüzden başlatılsalar da çekirdek sınırına uyarlar.
+            CpuLimit.Pin(p);
         }
         return p;
     }
@@ -302,12 +304,17 @@ public sealed class RunLog : IDisposable
     /// </summary>
     public const string TriggerVariable = "BACKUP360_TRIGGER";
 
+    /// <summary>İşi kullanıcı mı başlattı? Elle başlatma mesai korumasına takılmaz.</summary>
+    public static bool ByUser => Environment.GetEnvironmentVariable(TriggerVariable) is "kullanici" or "grup";
+
     /// <param name="due">Zamanlamanın son çalışma saati. Windows kaçırılan görevi bilgisayar açılınca kendisi de
     /// başlatır ("kaçırılırsa ilk fırsatta çalıştır"); saatinden çok sonra gelen başlatma bir telafidir.</param>
     public static string Trigger(DateTime? due = null, DateTime? now = null) => Environment.GetEnvironmentVariable(TriggerVariable) switch
     {
         "kullanici" => $"{Environment.UserName} kullanıcısı",
         "telafi" => "kaçırılan zamanlamanın telafisi",
+        "ertelenen" => "mesai bitince ertelenen yedeği başlatma",
+        "yeniden" => "başarısız çalışmanın yeniden denemesi",
         "grup" => "grup çalıştırması",
         _ when due is { } d && (now ?? DateTime.Now) - d > TimeSpan.FromMinutes(10) => "kaçırılan zamanlamanın telafisi",
         _ => "zamanlayıcı",

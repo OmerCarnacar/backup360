@@ -10,7 +10,7 @@ public static class BackupRunner
     public sealed record Outcome(string Status, string Detail, long Bytes);
 
     /// <summary>RemotePath: klasör olarak gönderimde gün klasörünün altındaki yol.</summary>
-    private sealed record Item(string Name, List<string> Paths, string? DateFolder, string? Fingerprint, string? RemotePath = null);
+    private sealed record Item(string Name, List<string> Paths, string? DateFolder, string? Fingerprint, string? RemotePath = null, bool Compressed = false);
 
     /// <summary>Sıkıştırılmış, gönderim sırasında bekleyen arşiv.</summary>
     private sealed record Packed(Item Item, FormatDef Format, string Label, string File, ItemTracker Tracker);
@@ -28,19 +28,31 @@ public static class BackupRunner
             return new Outcome("skipped", "Zaten çalışıyor", 0);
         }
 
+        // Mesai koruması: elle başlatılmayan iş mesaide başlamaz, atlanmaz da; mesai bitince koruma görevi başlatır.
+        if (!RunLog.ByUser && WorkHours.TryDefer(job, DateTime.Now))
+        {
+            ui?.Invoke("Mesai saatinde yedek başlatılmadı, ertelendi.");
+            return new Outcome("deferred", "Mesai koruması: ertelendi", 0);
+        }
+        WorkHours.Clear(job.Id);
+
         using var log = new RunLog($"Yedekleme: {job.Name}", ui, "job", job.Id, job.Name, job.Mode);
         log.Write(RunLog.StartedBy("yedekleme işi", job.Name, TaskPlanner.LastDue(job.Schedule, DateTime.Now)));
         // Kilit bizdeyse bu işin "çalışıyor" görünen eski kaydı yarıda kesilmiş bir çalışmadır.
         Db.CloseOrphanRuns("job", job.Id);
+        if (CpuLimit.Cores is > 0 and var cores)
+            log.Write($"  Çekirdek sınırı: bütün yedek işleri birlikte en çok {cores} / {CpuLimit.MachineCores} çekirdek kullanır{(CpuLimit.SqlServerHere ? ", en düşük öncelikle" : "")}.");
         var runId = Db.StartRun("job", job.Id, job.Name);
         log.AttachRun(runId);
-        var space = WorkFolder.Create(job, log.Write);
-        await CheckDiskAsync(job, log);
-        var work = space.Work;
+        string? work = null;
         var outcome = new Outcome("failed", "", 0);
         var started = DateTime.Now;
         try
         {
+            // Hazırlık da bu bloktadır: çalışma klasörü açılamazsa kayıt "çalışıyor" kalmaz, hata bildirilir.
+            var space = WorkFolder.Create(job, log.Write);
+            work = space.Work;
+            await CheckDiskAsync(job, log);
             if (job.Mode != "database" && RansomGuard.Enabled && job.Sources.Count > 0)
             {
                 Stage(log, "scan", "Fidye yazılımı kontrolü");
@@ -84,18 +96,39 @@ public static class BackupRunner
         }
         finally
         {
-            Db.FinishRun(runId, outcome.Status, outcome.Detail, outcome.Bytes);
-            Paths.TryDeleteTree(work);
+            await CloseRunAsync(() => Db.FinishRun(runId, outcome.Status, outcome.Detail, outcome.Bytes), log.Write);
+            if (work != null) Paths.TryDeleteTree(work);
             await Notifier.ReportAsync("Yedekleme", job.Name, outcome.Status, outcome.Detail, started, outcome.Bytes, log.Write);
             log.Write(RunLog.Summary(outcome.Status, outcome.Detail, outcome.Bytes, started));
         }
     }
 
+    /// <summary>Çalışma sonucunu kaydeder. Veritabanı o an yazılamıyorsa birkaç kez denenir; yine olmazsa e-posta bildirimi engellenmez.</summary>
+    internal static async Task CloseRunAsync(Action save, Action<string> log)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { save(); return; }
+            catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException)
+            {
+                if (attempt < 4) { await Task.Delay(RetryPause(5)); continue; }
+                log("  not: çalışma sonucu kaydedilemedi: " + e.Message);
+                return;
+            }
+        }
+    }
+
+    /// <summary>Yeniden deneme beklemelerinin çarpanı; testler beklemeden çalışabilsin diye değiştirilebilir.</summary>
+    public static double PauseScale { get; set; } = 1;
+
+    internal static TimeSpan RetryPause(double seconds) => TimeSpan.FromSeconds(seconds * PauseScale);
+
     private static async Task CheckTargetsAsync(Job job, CancellationToken ct)
     {
         await Task.CompletedTask;
         var missing = job.Targets.Where(t => !Cloud.TargetExists(t)).ToList();
-        if (missing.Count > 0) throw new InvalidOperationException("Hedef bağlı değil: " + string.Join(", ", missing));
+        // Hedeflerden biri silinmişse ötekilere yedek yine gider; eksik hedef her öğede kendi hatasını yazar.
+        if (missing.Count > 0 && missing.Count == job.Targets.Count) throw new InvalidOperationException("Hedef bağlı değil: " + string.Join(", ", missing));
     }
 
     private static void ApplyStats(RunLog log, TransferStats s) => log.Update(l =>
@@ -118,22 +151,32 @@ public static class BackupRunner
         await CheckTargetsAsync(job, ct);
         var pairs = SyncPlanner.Pairs(job);
         var stamp = Cloud.Stamp();
+        var errors = new List<string>();
+        var count = pairs.Count;
         if (RansomGuard.Enabled)
         {
             Stage(log, "scan", "Toplu değişim kontrolü");
-            foreach (var pair in pairs.Where(p => Directory.Exists(p.Source)))
+            foreach (var pair in pairs.Where(p => Directory.Exists(p.Source)).ToList())
             {
-                var diff = await SyncPlanner.DiffAsync(pair, job.Excludes, ct, sizeOnly: true);
+                DiffResult diff;
+                try { diff = await SyncPlanner.DiffAsync(pair, job.Excludes, ct, sizeOnly: true); }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // Karşılaştırılamayan eşleşme güvenlik gereği aktarılmaz; diğer eşleşmeler sürer.
+                    log.Write($"HATA: {pair.Source}: {e.Message}");
+                    errors.Add($"{pair.Source}: {e.Message}");
+                    pairs.Remove(pair);
+                    continue;
+                }
                 if (RansomGuard.IsMassChange(diff))
                     throw new RansomwareException($"{pair.Source}: dosyaların yarısından fazlası bir anda değişmiş veya kaybolmuş ({diff.Count(SyncPlanner.Changed)} değişen, {diff.Count(SyncPlanner.Extra)} kayıp, {diff.Count(SyncPlanner.Same)} aynı).");
             }
         }
-        var errors = new List<string>();
         long total = 0;
         for (var i = 0; i < pairs.Count; i++)
         {
             var pair = pairs[i];
-            var (current, count) = (i + 1, pairs.Count);
+            var current = i + 1;
             Stage(log, "scan", pair.Source);
             log.Update(l => { l.Step = current; l.Steps = count; });
             log.Write($"Eşitleniyor: {pair.Source} -> {pair.Target}:{pair.Folder}");
@@ -258,7 +301,7 @@ public static class BackupRunner
     }
 
     /// <summary>Her alt klasör ayrı öğedir. Klasör köküne doğrudan konmuş dosyalar da atlanmaz, tek öğede toplanır.</summary>
-    private static List<Item> BuildDatedItems(Job job, string runFolder, RunLog log)
+    private static List<Item> BuildDatedItems(Job job, string runFolder, RunLog log, Action unreadable)
     {
         var today = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var excluded = Cloud.Excluder(job.Excludes);
@@ -274,14 +317,27 @@ public static class BackupRunner
             var sourceName = Cloud.SafeName(Path.GetFileName(Path.TrimEndingDirectorySeparator(source)));
             var prefix = job.Sources.Count > 1 ? sourceName + "__" : "";
             var parent = job.Sources.Count > 1 ? sourceName + "/" : "";
-            var root = new DirectoryInfo(source);
-            foreach (var dir in root.EnumerateDirectories().Where(d => !d.Attributes.HasFlag(FileAttributes.System)).OrderBy(d => d.Name))
+            List<DirectoryInfo> folders;
+            List<FileInfo> loose;
+            try
+            {
+                var root = new DirectoryInfo(source);
+                folders = root.EnumerateDirectories().Where(d => !d.Attributes.HasFlag(FileAttributes.System)).OrderBy(d => d.Name).ToList();
+                loose = root.EnumerateFiles().Where(f => !f.Attributes.HasFlag(FileAttributes.System)).ToList();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Okunamayan bir kaynak diğer kaynakların yedeğini durdurmaz.
+                log.Write($"  uyarı: klasör okunamadı: {source}: {e.Message}");
+                unreadable();
+                continue;
+            }
+            foreach (var dir in folders)
             {
                 var (count, size, last) = Scan(dir.FullName, excluded);
                 if (count == 0) { log.Write($"  boş klasör atlandı: {dir.Name}"); continue; }
                 Add(prefix + Cloud.SafeName(dir.Name), parent + Cloud.SafeName(dir.Name), new List<string> { dir.FullName }, count, size, last);
             }
-            var loose = root.EnumerateFiles().Where(f => !f.Attributes.HasFlag(FileAttributes.System)).ToList();
             if (loose.Count > 0)
                 Add(prefix + "_KokDosyalar", parent + "_KokDosyalar", loose.Select(f => f.FullName).ToList(), loose.Count, loose.Sum(f => f.Length), loose.Max(f => f.LastWriteTime));
         }
@@ -311,6 +367,13 @@ public static class BackupRunner
         }
     }
 
+    /// <summary>Eski yerel kopyaların temizliği; yapılamaması alınmış yedeği başarısız göstermez.</summary>
+    private static void PruneStore(WorkSpace space, RunLog log)
+    {
+        try { WorkFolder.Prune(space.Store, WorkFolder.KeepDays, DateTime.Today, log.Write); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write("  not: eski yerel kopyalar temizlenemedi: " + e.Message); }
+    }
+
     private static async Task<Outcome> ArchiveAsync(Job job, WorkSpace space, RunLog log, CancellationToken ct)
     {
         var (work, runFolder) = (space.Work, WorkFolder.RunFolder());
@@ -327,7 +390,7 @@ public static class BackupRunner
             if (!job.Sources.Any(Directory.Exists)) throw new IOException("Kaynak klasörlerin hiçbiri bulunamadı.");
             warnings = !job.Sources.All(Directory.Exists);
             Stage(log, "scan", "Klasörler taranıyor");
-            items = BuildDatedItems(job, runFolder, log);
+            items = BuildDatedItems(job, runFolder, log, () => warnings = true);
         }
         else
         {
@@ -349,7 +412,7 @@ public static class BackupRunner
 
         var run = new ItemRun(job, work, baseFolder, stamp, password, log, items.Count * job.Formats.Count) { Warnings = warnings, LocalFolder = WorkFolder.RunDirectory(space.Store, runFolder) };
         await RunPipelineAsync(run, async () => { foreach (var item in items) await CompressItemAsync(run, item, ct); }, ct);
-        WorkFolder.Prune(space.Store, WorkFolder.KeepDays, DateTime.Today, log.Write);
+        PruneStore(space, log);
         return Finish(run, $"{items.Count} öğe, {job.Formats.Count} format, {job.Targets.Count} hedef");
     }
 
@@ -379,7 +442,8 @@ public static class BackupRunner
                     }
                     run.Total += sent;
                     Stage(log, "retention", item.Name);
-                    await Cloud.ApplyFolderRetentionAsync(target, baseFolder, job.Keep, job.KeepDays, log.Write, ct, job.Sources.Count > 1 ? 3 : 2, job.OnePerDay);
+                    await AfterSendAsync(run, $"{target} hedefinde eski yedekler silinemedi", () =>
+                        Cloud.ApplyFolderRetentionAsync(target, baseFolder, job.Keep, job.KeepDays, log.Write, ct, job.Sources.Count > 1 ? 3 : 2, job.OnePerDay));
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception e)
@@ -389,9 +453,22 @@ public static class BackupRunner
                     itemOk = false;
                 }
             }
-            if (itemOk && item.Fingerprint != null) Db.SetFingerprint(job.Id, item.Name, item.Fingerprint);
+            if (itemOk && item.Fingerprint is { } print)
+                await AfterSendAsync(run, $"{item.Name} kaydı yazılamadı", () => { Db.SetFingerprint(job.Id, item.Name, print); return Task.CompletedTask; });
         }
         return Finish(run, $"{items.Count} klasör, {job.Targets.Count} hedef");
+    }
+
+    /// <summary>Gönderim bittikten sonraki işler (kayıt, saklama kuralı). Yedek hedeftedir: buradaki hata yedeği başarısız yapmaz, uyarı olur.</summary>
+    private static async Task AfterSendAsync(ItemRun run, string what, Func<Task> work)
+    {
+        try { await work(); }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            run.Log.Write($"  uyarı: {what} (yedek gönderildi): {e.Message}");
+            run.Warnings = true;
+            run.Notice ??= $"{char.ToUpper(what[0], CultureInfo.GetCultureInfo("tr-TR"))}{what[1..]}; yedek gönderildi.";
+        }
     }
 
     private sealed class ItemRun(Job job, string work, string baseFolder, string stamp, string? password, RunLog log, int steps)
@@ -407,6 +484,8 @@ public static class BackupRunner
         public int Step { get; set; }
         public long Total { get; set; }
         public bool Warnings { get; set; }
+        /// <summary>Yedek gönderildikten sonra doğan uyarının özeti (ör. eskiler silinemedi).</summary>
+        public string? Notice { get; set; }
         public bool Corrupt { get; private set; }
         public List<string> Errors { get; } = new();
         /// <summary>Doluysa arşivler gönderimden sonra da burada kalır.</summary>
@@ -416,6 +495,11 @@ public static class BackupRunner
         public SendBoard Board { get; } = new(log);
 
         public void AddBytes(long bytes) { lock (_gate) Total += bytes; }
+
+        private int _retries = 3;
+
+        /// <summary>Sıkıştırma hatasında yeniden deneme hakkı; çalışma başına sınırlıdır ki dolu diskte her öğe için beklenmesin.</summary>
+        public bool TakeRetry() { lock (_gate) return _retries-- > 0; }
 
         private readonly Dictionary<string, long> _reserved = new(StringComparer.OrdinalIgnoreCase);
 
@@ -449,8 +533,11 @@ public static class BackupRunner
                 _ok &= ok;
                 complete = --_left == 0 && _ok;
             }
-            if (complete && item.Fingerprint != null) Db.SetFingerprint(job.Id, item.Name, item.Fingerprint);
-            if (complete) Completed?.Invoke();
+            if (!complete) return;
+            // Parmak izi yazılamazsa öğe sonraki çalışmada yeniden yedeklenir; gönderim sırası bu yüzden durmamalı.
+            try { if (item.Fingerprint != null) Db.SetFingerprint(job.Id, item.Name, item.Fingerprint); }
+            catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException) { }
+            Completed?.Invoke();
         }
 
         /// <summary>Öğe tüm biçim ve hedeflere ulaşınca çalışır.</summary>
@@ -574,7 +661,7 @@ public static class BackupRunner
     {
         var status = run.Corrupt ? "corrupt" : run.Errors.Count > 0 ? "failed" : run.Warnings ? "warning" : "success";
         var detail = run.Errors.Count > 0 ? (run.Corrupt ? "YEDEK BOZUK: " : "") + string.Join(" ; ", run.Errors.Take(5))
-            : run.Warnings ? "Bazı dosyalar yedeklenemedi; hangileri olduğu Sorunlar sayfasında."
+            : run.Warnings ? run.Notice ?? "Bazı dosyalar yedeklenemedi; hangileri olduğu Sorunlar sayfasında."
             : summary;
         run.Log.Write($"Bitti: {status}");
         return new Outcome(status, detail, run.Total);
@@ -585,7 +672,16 @@ public static class BackupRunner
     {
         if (run.LocalFolder != null) run.Log.Write($"Yerel yedek klasörü: {run.LocalFolder}");
         await ExpireBeforeRunAsync(run, ct);
-        var workers = Enumerable.Range(0, UploadWorkers).Select(_ => Task.Run(() => SendWorkerAsync(run, ct), CancellationToken.None)).ToArray();
+        var workers = Enumerable.Range(0, UploadWorkers).Select(_ => Task.Run(async () =>
+        {
+            try { await SendWorkerAsync(run, ct); }
+            catch (Exception e)
+            {
+                // Gönderici beklenmedik biçimde durursa sıkıştırma, boşalmayacak sırada sonsuza dek beklemesin.
+                run.Queue.Writer.TryComplete(e);
+                throw;
+            }
+        }, CancellationToken.None)).ToArray();
         ExceptionDispatchInfo? failure = null;
         try { await compress(); }
         catch (Exception e) { failure = ExceptionDispatchInfo.Capture(e); }
@@ -650,7 +746,7 @@ public static class BackupRunner
     private static async Task CompressItemAsync(ItemRun run, Item item, CancellationToken ct)
     {
         var (job, log) = (run.Job, run.Log);
-        var request = new ArchiveRequest(item.Paths, job.Excludes, Path.Combine(run.Work, $"{item.Name}_{run.Stamp}"), job.Level, run.Password, job.LowImpact);
+        var request = new ArchiveRequest(item.Paths, job.Excludes, Path.Combine(run.Work, $"{item.Name}_{run.Stamp}"), job.Level, run.Password, job.LowImpact, item.Compressed);
         var tracker = new ItemTracker(job, item, job.Formats.Count);
         string? stage = null;
         try
@@ -711,8 +807,20 @@ public static class BackupRunner
             try
             {
                 Stage(log, "archive", label);
-                log.Write($"[{label}] sıkıştırılıyor...");
-                var result = await Archiver.CreateAsync(format, request, log.Write, ct, p => log.Update(l => l.Percent = p));
+                log.Write(request.Stored && format.Level
+                    ? $"[{label}] arşivleniyor ({(Archiver.LevelOf(format, request) == 0 ? "SQL Server zaten sıkıştırdı, yeniden sıkıştırılmıyor" : "SQL Server zaten sıkıştırdı, en hızlı seviye kullanılıyor")})..."
+                    : $"[{label}] sıkıştırılıyor...");
+                ArchiveResult result;
+                while (true)
+                {
+                    try { result = await Archiver.CreateAsync(format, request, log.Write, ct, p => log.Update(l => l.Percent = p)); break; }
+                    catch (IOException e) when (run.TakeRetry())
+                    {
+                        // Süren gönderimler bitince disk ve bellek açılır; geçici bir hata öğeyi yedeksiz bırakmasın.
+                        log.Write($"  not: {label} sıkıştırılamadı, yeniden denenecek: {e.Message}");
+                        await Task.Delay(RetryPause(30), ct);
+                    }
+                }
                 run.Warnings |= result.HadWarnings;
                 var packed = new Packed(item, format, label, result.Path, tracker);
                 if (!run.Queue.Writer.TryWrite(packed))
@@ -724,9 +832,44 @@ public static class BackupRunner
             catch (OperationCanceledException) { throw; }
             catch (Exception e)
             {
-                log.Write($"[{label}] HATA: {e.Message}");
-                run.Fail(label, e.Message, e is BackupCorruptException);
+                var message = e.Message + (IsSqlLog(job) ? BrokenChain : "");
+                log.Write($"[{label}] HATA: {message}");
+                run.Fail(label, message, e is BackupCorruptException);
                 tracker.Done(false);
+            }
+        }
+    }
+
+    private static bool IsSqlLog(Job job) => job.Mode == "database" && job.DbEngine == "mssql" && job.DbType == "log";
+
+    /// <summary>Alınmış ama kaybolmuş log yedeği zincirde boşluk bırakır; sonraki log yedekleri tek başına işe yaramaz.</summary>
+    private const string BrokenChain = " Bu log yedeği kayboldu ve zincirde boşluk var: bu veritabanı için en kısa sürede tam yedek alın.";
+
+    /// <summary>Önceki çalışmalarda gönderilemeyen log yedeklerini gönderir. Yine gönderilemezse dosya durur, iş sürer.</summary>
+    private static async Task SendPendingLogsAsync(ItemRun run, CancellationToken ct)
+    {
+        var (job, log) = (run.Job, run.Log);
+        foreach (var (file, relative) in PendingLogs.List(job))
+        {
+            try
+            {
+                var size = new FileInfo(file).Length;
+                var fingerprint = await Task.Run(() => BackupAudit.Md5Of(file, null, ct), ct);
+                var folder = Remote.Join(run.BaseFolder, Remote.Split(relative).Parent);
+                foreach (var target in job.Targets)
+                {
+                    await Cloud.UploadAsync(file, target, folder, log.Write, null, ct, fingerprint);
+                    Db.RecordBackup(target, run.BaseFolder, relative, job.Id, job.Name, size, fingerprint);
+                }
+                File.Delete(file);
+                run.AddBytes(size);
+                log.Write($"  önceki çalışmada gönderilemeyen log yedeği gönderildi: {relative}");
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                log.Write($"  uyarı: bekleyen log yedeği gönderilemedi, sonraki çalışmada yeniden denenecek: {relative}: {e.Message}");
+                run.Warnings = true;
+                return;   // hedef kapalıysa diğerleri de beklesin
             }
         }
     }
@@ -741,13 +884,24 @@ public static class BackupRunner
             var file = p.File;
             var keepLocal = false;
             var ok = false;
+            var verified = false;
             try
             {
                 var size = new FileInfo(file).Length;
                 run.Board.Show(p.Label, "verify");
                 log.Write($"[{p.Label}] doğrulanıyor ({size / 1048576.0:0.0} MB)...");
-                try { await Archiver.VerifyAsync(p.Format, file, run.Password, ct, percent => run.Board.Show(p.Label, "verify", percent), run.Job.LowImpact); }
-                catch (Exception e) when (e is not OperationCanceledException) { throw new BackupCorruptException($"Arşiv bozuk, gönderilmedi: {e.Message}", e); }
+                for (var attempt = 1; ; attempt++)
+                {
+                    try { await Archiver.VerifyAsync(p.Format, file, run.Password, ct, percent => run.Board.Show(p.Label, "verify", percent), run.Job.LowImpact); break; }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        // Bellek ya da okuma sorunu da doğrulamayı düşürür; "bozuk" demeden önce bir kez daha okunur.
+                        if (attempt > 1) throw new BackupCorruptException($"Arşiv bozuk, gönderilmedi: {e.Message}", e);
+                        log.Write($"  not: {p.Label} doğrulanamadı, bir kez daha okunacak: {e.Message}");
+                        await Task.Delay(RetryPause(10), ct);
+                    }
+                }
+                verified = true;
                 if (run.LocalFolder != null)
                 {
                     // Yarım veya bozuk arşiv saklama klasörüne hiç girmez.
@@ -759,6 +913,7 @@ public static class BackupRunner
                 var fingerprint = await Task.Run(() => BackupAudit.Md5Of(file, null, ct), ct);
                 var name = Path.GetFileName(file);
                 var relative = p.Item.DateFolder == null ? name : $"{p.Item.DateFolder}/{name}";
+                var reached = 0;
                 foreach (var target in job.Targets)
                 {
                     run.Board.Show(p.Label, "upload");
@@ -785,19 +940,35 @@ public static class BackupRunner
                             run.Board.Show(p.Label, "check", percent);
                         });
                     }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        // Bir hedefin hatası, yedeğin diğer hedeflere gitmesini engellemez.
+                        log.Write($"[{p.Label}] HATA: {e.Message}");
+                        run.Fail(p.Label, e.Message, e is BackupCorruptException);
+                        continue;
+                    }
                     finally
                     {
                         if (reserved) run.Reserve(target, -size);
                     }
-                    Db.RecordBackup(target, run.BaseFolder, relative, job.Id, job.Name, size, fingerprint);
+                    reached++;
+                    await AfterSendAsync(run, $"{target} hedefindeki yedek sağlık listesine yazılamadı", () =>
+                    {
+                        Db.RecordBackup(target, run.BaseFolder, relative, job.Id, job.Name, size, fingerprint);
+                        return Task.CompletedTask;
+                    });
                     run.Board.Show(p.Label, "retention");
                     await run.Retention.WaitAsync(ct);
-                    try { await Cloud.ApplyRetentionAsync(target, run.BaseFolder, p.Format.Extension, job.Keep, job.KeepDays, log.Write, ct, job.OnePerDay, RetentionSuffix(job)); }
+                    try
+                    {
+                        await AfterSendAsync(run, $"{target} hedefinde eski yedekler silinemedi", () =>
+                            Cloud.ApplyRetentionAsync(target, run.BaseFolder, p.Format.Extension, job.Keep, job.KeepDays, log.Write, ct, job.OnePerDay, RetentionSuffix(job)));
+                    }
                     finally { run.Retention.Release(); }
                 }
-                run.AddBytes(size);
-                log.Write($"[{p.Label}] tamam.");
-                ok = true;
+                if (reached > 0) run.AddBytes(size);
+                ok = reached == job.Targets.Count;
+                if (ok) log.Write($"[{p.Label}] tamam.");
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception e)
@@ -808,6 +979,8 @@ public static class BackupRunner
             finally
             {
                 run.Board.Remove(p.Label);
+                // SQL Server, log yedeğinin içeriğini bir daha vermez: gönderilemeyen dosya saklanır, sonraki çalışmada gönderilir.
+                if (!ok && verified && IsSqlLog(job)) PendingLogs.Keep(job, p.Item.DateFolder, file, log.Write);
                 if (!keepLocal) TryDelete(file);
             }
             p.Tracker.Done(ok);
@@ -886,7 +1059,7 @@ public static class BackupRunner
         var password = Secrets.Unprotect(job.PasswordEnc);
 
         Stage(log, "scan", "Veritabanları listeleniyor");
-        var plan = new List<(string Name, Func<Task<(string File, bool Remote)>> Produce)>();
+        var plan = new List<(string Name, Func<Task<(string File, bool Compressed)>> Produce)>();
         var warnings = false;
         var restoreSkipped = false;   // çalışma sırasında doğan uyarı: geri yükleme sınavı yapılamadı ya da replika geride kaldı
         var preErrors = new List<string>();
@@ -940,10 +1113,11 @@ public static class BackupRunner
                     : new List<string>();
                 if (chosen.Any(d => d.InAg)) warnings |= await CheckAlwaysOnAsync(job, log, ct);
                 var compress = false;
-                if (job.LowImpact)
+                // SQL Server kendi sıkıştırmasını 7-Zip'ten çok daha az işlemciyle yapar; SQL Server makinesinde her zaman kullanılır.
+                if (job.LowImpact || CpuLimit.SqlServerHere)
                 {
                     compress = await Patient("sunucu sürümü", () => MsSql.SupportsCompressionAsync(job, ct));
-                    log.Write($"  Düşük etki modu: sıkıştırma en çok {Archiver.LowImpactThreads}, arşiv doğrulama en çok {Archiver.LowImpactVerifyThreads} çekirdekle" +
+                    log.Write((job.LowImpact ? "  Düşük etki modu açık" : "  SQL Server bu makinede çalışıyor") +
                         (compress ? "; SQL Server yedeği sunucuda sıkıştırılıyor." : "; bu SQL Server sürümü (Express) yedek sıkıştırmayı desteklemiyor, sunucuda sıkıştırılmadan alınıyor."));
                 }
                 var logs = new Dictionary<string, MsSql.LogState>();
@@ -981,7 +1155,18 @@ public static class BackupRunner
                             if (job.LowImpact && db.Role == "SECONDARY" && await ReportRedoAsync(job, db.Name, log, ct)) restoreSkipped = true;
                             progress.Stage("sqlverify", db.Name);
                             log.Write($"[{db.Name}] RESTORE VERIFYONLY...");
-                            await MsSql.VerifyAsync(job, path, progress.Percent, ct);
+                            // Doğrulama yalnızca okur: bağlantı koparsa yedek baştan alınmaz, doğrulama yinelenir.
+                            try
+                            {
+                                await SqlPatience.TryAsync(async () => { await MsSql.VerifyAsync(job, path, progress.Percent, ct); return true; },
+                                    db.Name + " doğrulaması", SqlPatience.Waits(job).Take(3).ToList(), log.Write, ct);
+                            }
+                            catch (InvalidOperationException e) when (IsSqlLog(job))
+                            {
+                                // Log yedeği bir daha alınamaz: doğrulanamadı diye silinmez, uyarıyla gönderilir.
+                                restoreSkipped = true;
+                                log.Write($"  uyarı: {db.Name} log yedeği doğrulanamadı, yine de gönderiliyor: {e.Message}");
+                            }
                             if (job.DbRestoreTest && job.DbType == "full")
                             {
                                 progress.Stage("sqlrestore", db.Name);
@@ -1011,9 +1196,12 @@ public static class BackupRunner
                         }
                         if (!File.Exists(path))
                         {
-                            throw new IOException($"Yedek sunucuda alındı ama bu bilgisayardan okunamıyor: {path}. Uygulamayı SQL Server'da çalıştırın veya her ikisinin eriştiği bir ağ klasörü (UNC) belirtin.");
+                            throw new BackupUnreachableException($"Yedek sunucuda alındı ama bu bilgisayardan okunamıyor: {path}. Uygulamayı SQL Server'da çalıştırın veya her ikisinin eriştiği bir ağ klasörü (UNC) belirtin.");
                         }
-                        return (path, true);
+                        var packed = compress;
+                        try { packed = compress || await MsSql.IsCompressedAsync(job, path, ct); }
+                        catch (Microsoft.Data.SqlClient.SqlException e) when (!ct.IsCancellationRequested) { log.Write($"  not: {db.Name} yedeğinin başlığı okunamadı: {e.Message}"); }
+                        return (path, packed);
                     }));
                 }
                 break;
@@ -1117,8 +1305,9 @@ public static class BackupRunner
         var run = new ItemRun(job, work, baseFolder, stamp, password, log, plan.Count * job.Formats.Count) { Warnings = warnings, LocalFolder = WorkFolder.RunDirectory(space.Store, runFolder) };
         run.Errors.AddRange(preErrors);
         progress.Board = run.Board;
+        if (IsSqlLog(job)) await SendPendingLogsAsync(run, ct);
         await RunPipelineAsync(run, () => ProduceAndCompressAsync(run, plan, today, () => restoreSkipped, progress, ct), ct);
-        WorkFolder.Prune(space.Store, WorkFolder.KeepDays, DateTime.Today, log.Write);
+        PruneStore(space, log);
 
         if (plan.Count == 0 && run.Errors.Count == 0)
         {
@@ -1131,12 +1320,33 @@ public static class BackupRunner
     /// <summary>
     /// Veritabanı yedeklerini alıp sıkıştırır. Bir yedek sıkıştırılırken sıradaki veritabanının SQL yedeği alınır:
     /// SQL Server diske yazarken 7-Zip işlemciyi kullanır, ikisi birbirini beklemez. Aynı anda en çok bir SQL
-    /// yedeği ve bir sıkıştırma çalışır; bir veritabanının hatası diğerlerini durdurmaz.
+    /// yedeği ve bir sıkıştırma çalışır; bir veritabanının hatası diğerlerini durdurmaz. Geçici olabilecek bir
+    /// hatayla alınamayanlar, diğerleri bitince bir kez daha denenir.
     /// </summary>
-    private static async Task ProduceAndCompressAsync(ItemRun run, IReadOnlyList<(string Name, Func<Task<(string File, bool Remote)>> Produce)> plan,
+    private static async Task ProduceAndCompressAsync(ItemRun run, IReadOnlyList<(string Name, Func<Task<(string File, bool Compressed)>> Produce)> plan,
         string today, Func<bool> restoreSkipped, ProduceProgress progress, CancellationToken ct)
     {
-        Task<(string File, bool Remote)>? Start(int i) => i < plan.Count ? Task.Run(async () =>
+        var again = new List<(string Name, Func<Task<(string File, bool Compressed)>> Produce)>();
+        await ProducePassAsync(run, plan, today, restoreSkipped, progress, again, ct);
+        if (again.Count == 0) return;
+        run.Log.Write($"Alınamayan {again.Count} veritabanı yeniden denenecek: {string.Join(", ", again.Select(p => p.Name))}");
+        await Task.Delay(RetryPause(run.Job.Schedule.Type is "daily" or "weekly" ? 120 : 20), ct);
+        await ProducePassAsync(run, again, today, restoreSkipped, progress, null, ct);
+    }
+
+    /// <summary>Yetki, parola, bulunamayan veritabanı ya da bozuk yedek gibi yinelemekle düzelmeyen hatalar yeniden denenmez.</summary>
+    public static bool WorthRetry(Exception e) => e switch
+    {
+        BackupCorruptException or BackupUnreachableException or FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException => false,
+        Microsoft.Data.SqlClient.SqlException sql => !sql.Errors.Cast<Microsoft.Data.SqlClient.SqlError>().Any(x => x.Number is 229 or 262 or 911 or 916 or 4060 or 15404 or 18456),
+        _ => true,
+    };
+
+    /// <param name="again">Doluysa yeniden denenmeye değer hatalar buraya eklenir; null ise (son deneme) hata olarak yazılır.</param>
+    private static async Task ProducePassAsync(ItemRun run, IReadOnlyList<(string Name, Func<Task<(string File, bool Compressed)>> Produce)> plan,
+        string today, Func<bool> restoreSkipped, ProduceProgress progress, List<(string Name, Func<Task<(string File, bool Compressed)>> Produce)>? again, CancellationToken ct)
+    {
+        Task<(string File, bool Compressed)>? Start(int i) => i < plan.Count ? Task.Run(async () =>
         {
             try { return await plan[i].Produce(); }
             finally { progress.Finished(); }
@@ -1148,22 +1358,31 @@ public static class BackupRunner
             {
                 var name = plan[i].Name;
                 string? file = null;
+                var compressed = false;
                 try
                 {
                     // Sıkıştırma yokken beklenen yedek ana göstergede; sıkıştırma başlayınca sıradaki yedek alt satırda görünür.
                     progress.Front(true);
-                    try { (file, _) = await next!; }
+                    try { (file, compressed) = await next!; }
                     finally
                     {
                         progress.Front(false);
                         next = Start(i + 1);   // hata da olsa sıradaki yedek başlar
                     }
                     run.Warnings |= restoreSkipped();
-                    await CompressItemAsync(run, new Item(name, new List<string> { file }, today, null), ct);
+                    await CompressItemAsync(run, new Item(name, new List<string> { file }, today, null, Compressed: compressed), ct);
                 }
                 catch (OperationCanceledException) { throw; }
-                catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException or Microsoft.Data.SqlClient.SqlException or Microsoft.Data.Sqlite.SqliteException)
+                catch (Exception e) when (e is not OutOfMemoryException)
                 {
+                    // SqlClient iptali SqlException olarak bildirir; durdurulan iş "hata" yazılmaz.
+                    ct.ThrowIfCancellationRequested();
+                    if (again != null && file == null && WorthRetry(e))
+                    {
+                        run.Log.Write($"  not: {name} alınamadı, diğerleri bitince yeniden denenecek: {e.Message}");
+                        again.Add(plan[i]);
+                        continue;
+                    }
                     run.Log.Write($"[{name}] HATA: {e.Message}");
                     run.Fail(name, e.Message, e is BackupCorruptException);
                 }

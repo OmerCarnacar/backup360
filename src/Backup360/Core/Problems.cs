@@ -98,6 +98,8 @@ public static class Problems
             return ("Kaynak klasörlerde şifrelenme belirtisi görüldü. Dosyaları kontrol edin; yanlış alarmsa Ayarlar'daki korumayı gözden geçirin.", GoSettings);
         if (Has(BackupAudit.NotFound))
             return ("Yedek dosyası hedefte yok. Yedeği bilerek sildiyseniz ya da proje artık yoksa sorunu çözüldü işaretleyin; denetim bir daha bildirmez. Değilse işi yeniden çalıştırıp yeni bir yedek alın.", GoHealth);
+        if (Has("Mesai saatinde kendiliğinden başlatılmadı"))
+            return ("Yapmanız gereken bir şey yok: iş mesai bitince kendiliğinden başlar ve kayıt kapanır. Beklemek istemiyorsanız işi elle başlatın. Saatleri Ayarlar'daki Sunucu yükü bölümünden değiştirebilirsiniz.", GoSettings);
         if (Has("başarılı yedek bekleniyor"))
             return ("İş zamanında başarılı yedek alamadı. Bilgisayarın o saatte açık olduğunu, işin zamanlamasını ve Geçmiş'teki son çalışmaların hatasını kontrol edin; işi hemen elle başlatabilirsiniz. İş başarıyla bitince uyarı kendiliğinden kapanır.", GoRetry);
         if (Has("bozuk", "parmak izi"))
@@ -175,6 +177,11 @@ public static class Problems
     public static int ResolveItem(string kind, string item, string? keepLevel = null) =>
         Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL AND kind=$k AND item=$i AND ($l IS NULL OR level<>$l)",
             ("$t", Now()), ("$k", kind), ("$i", item), ("$l", (object?)keepLevel ?? DBNull.Value));
+
+    /// <summary>Tek bir işin verilen öğedeki açık kayıtlarını kapatır.</summary>
+    public static int ResolveItem(string kind, long refId, string item) =>
+        Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL AND kind=$k AND ref_id=$r AND item=$i",
+            ("$t", Now()), ("$k", kind), ("$r", refId), ("$i", item));
 
     private static Problem Map(SqliteDataReader r) =>
         new(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4), r.GetString(5), r.GetString(6), r.GetString(7), r.IsDBNull(8) ? null : r.GetString(8));

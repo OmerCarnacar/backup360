@@ -34,7 +34,7 @@ public static class Formats
     public static bool IsAvailable(FormatDef f) => f.Engine != Engine.Rar || Tools.Rar() != null;
 }
 
-public sealed record ArchiveRequest(IReadOnlyList<string> Sources, IReadOnlyList<string> Excludes, string OutputBase, int Level, string? Password, bool LowImpact = false);
+public sealed record ArchiveRequest(IReadOnlyList<string> Sources, IReadOnlyList<string> Excludes, string OutputBase, int Level, string? Password, bool LowImpact = false, bool Stored = false);
 
 public sealed record ArchiveResult(string Path, bool HadWarnings);
 
@@ -104,29 +104,43 @@ public static class Archiver
     };
 
     /// <summary>Düşük etki modunda sıkıştırmanın kullanacağı en çok iş parçacığı: çekirdeklerin yarısı.</summary>
-    public static int LowImpactThreads => Math.Max(1, Environment.ProcessorCount / 2);
+    public static int LowImpactThreads => Math.Max(1, CpuLimit.MachineCores / 2);
 
     /// <summary>
     /// Düşük etki modunda arşiv doğrulamasının iş parçacığı sınırı: çekirdeklerin sekizde biri. Doğrulama sıradaki
     /// öğenin sıkıştırmasıyla aynı anda sürer (en çok iki doğrulama); sınırsız kalırsa sıkıştırmanın sınırı işe yaramaz.
     /// </summary>
-    public static int LowImpactVerifyThreads => Math.Max(1, Environment.ProcessorCount / 8);
+    public static int LowImpactVerifyThreads => Math.Max(1, CpuLimit.MachineCores / 8);
+
+    /// <summary>Düşük etki modunun ve "En fazla kullanılacak çekirdek" ayarının küçük olanı; 0 = sınır yok.</summary>
+    private static int Cap(int lowImpact)
+    {
+        var cores = CpuLimit.Cores;
+        return lowImpact == 0 ? cores : cores == 0 ? lowImpact : Math.Min(lowImpact, cores);
+    }
 
     public static IReadOnlyList<string> VerifyArgs(bool lowImpact) =>
-        lowImpact ? new[] { "-mmt=" + LowImpactVerifyThreads } : Array.Empty<string>();
+        Cap(lowImpact ? LowImpactVerifyThreads : 0) is > 0 and var cap ? new[] { "-mmt=" + cap } : Array.Empty<string>();
 
     /// <summary>
-    /// Sıkıştırıcı her zaman normalin altında öncelikle çalışır: makine boştayken tam hızla sürer,
-    /// SQL Server ya da kullanıcı işlemci istediğinde geri çekilir.
+    /// Sıkıştırıcı hiçbir zaman normal öncelikle çalışmaz: makine boştayken tam hızla sürer, SQL Server ya da
+    /// kullanıcı işlemci istediğinde geri çekilir. SQL Server'ın çalıştığı makinede yalnızca boşta kalan işlemciyi kullanır.
     /// </summary>
-    public const ProcessPriorityClass Priority = ProcessPriorityClass.BelowNormal;
+    public static ProcessPriorityClass Priority => CpuLimit.Priority;
 
-    /// <summary>Bellek basamağının argümanları; düşük etki modunda iş parçacığı sayısı çekirdeklerin yarısıyla sınırlanır.</summary>
+    /// <summary>
+    /// SQL Server'ın zaten sıkıştırdığı dosya yeniden sıkıştırılmaz (işlemciyi boşuna harcar, dosya küçülmez):
+    /// 7z ve zip arşivine sıkıştırılmadan konur. Sıkıştırmasız kipi olmayan gzip, bzip2 ve xz en hızlı seviyeyi kullanır.
+    /// </summary>
+    public static int LevelOf(FormatDef f, ArchiveRequest req) =>
+        !req.Stored ? req.Level : f.Key is "7z" or "zip" or "rar" ? 0 : 1;
+
+    /// <summary>Bellek basamağının argümanları; iş parçacığı sayısı düşük etki moduna ve çekirdek sınırına göre kısılır.</summary>
     public static IReadOnlyList<string> CompressionArgs(FormatDef f, int rung, bool lowImpact)
     {
         var args = MemoryArgs(f, rung).ToList();
-        if (!lowImpact || !f.Level) return args;
-        var cap = LowImpactThreads;
+        var cap = Cap(lowImpact ? LowImpactThreads : 0);
+        if (cap == 0 || !f.Level) return args;
         var index = args.FindIndex(a => a.StartsWith("-mmt=", StringComparison.Ordinal));
         if (index < 0) args.Insert(0, "-mmt=" + cap);
         else if (int.Parse(args[index][5..], System.Globalization.CultureInfo.InvariantCulture) > cap) args[index] = "-mmt=" + cap;
@@ -174,7 +188,7 @@ public static class Archiver
     {
         var args = new List<string> { "a", "-t" + f.SevenZipType, "-bsp1" };
         args.AddRange(Common);
-        if (f.Level) args.Add("-mx=" + req.Level);
+        if (f.Level) args.Add("-mx=" + LevelOf(f, req));
         args.AddRange(CompressionArgs(f, rung, req.LowImpact));
         if (req.Password != null)
         {
@@ -307,7 +321,7 @@ public static class Archiver
     {
         var args = new List<string> { "a", "-t" + f.SevenZipType, "-bd", "-si" + Path.GetFileNameWithoutExtension(output) };
         args.AddRange(Common);
-        args.Add("-mx=" + req.Level);
+        args.Add("-mx=" + LevelOf(f, req));
         args.AddRange(CompressionArgs(f, rung, req.LowImpact));
         args.Add(output);
 
@@ -333,14 +347,15 @@ public static class Archiver
     {
         await using var file = File.Create(output);
         // En yüksek seviyede zstd'nin "ultra" düzeyi (22) kullanılır.
-        await using var zstd = new CompressionStream(file, req.Level >= 9 ? 22 : req.Level * 2 + 1);
+        await using var zstd = new CompressionStream(file, req.Stored ? 1 : req.Level >= 9 ? 22 : req.Level * 2 + 1);
         zstd.SetParameter(ZSTD_cParameter.ZSTD_c_checksumFlag, 1);
         await source.CopyToAsync(zstd, 1 << 20, ct);
     }
 
     private static async Task<bool> RarAsync(ArchiveRequest req, string list, string output, Action<string>? log, CancellationToken ct)
     {
-        var args = new List<string> { "a", "-r", "-ep1", "-idq", "-y", "-dh", "-scfl", "-m" + Math.Clamp((req.Level + 1) / 2, 1, 5) };
+        var args = new List<string> { "a", "-r", "-ep1", "-idq", "-y", "-dh", "-scfl", "-m" + (req.Stored ? 0 : Math.Clamp((req.Level + 1) / 2, 1, 5)) };
+        if (CpuLimit.Cores is > 0 and var cores) args.Add("-mt" + cores);
         if (req.Password != null) args.Add("-hp" + req.Password);
         args.AddRange(req.Excludes.Select(x => "-x" + x));
         args.Add(output);
@@ -359,6 +374,7 @@ public static class Archiver
         {
             await Task.Run(() =>
             {
+                using var heavy = CpuLimit.HeavyThread();
                 using var file = File.OpenRead(path);
                 using var zstd = new DecompressionStream(file);
                 TarFile.ExtractToDirectory(zstd, destination, overwriteFiles: false);
@@ -367,7 +383,7 @@ public static class Archiver
         }
         if (f.Engine == Engine.Rar)
         {
-            var (rarCode, rarText) = await Proc.RunAsync(Tools.Require(Tools.Rar(), "WinRAR"), new[] { "x", "-idq", "-y", password != null ? "-p" + password : "-p-", path, destination + "\\" }, null, ct);
+            var (rarCode, rarText) = await Proc.RunAsync(Tools.Require(Tools.Rar(), "WinRAR"), new[] { "x", "-idq", "-y", password != null ? "-p" + password : "-p-", path, destination + "\\" }, null, ct, priority: Priority);
             if (rarCode != 0) throw new IOException($"Arşiv açılamadı (kod {rarCode}): {LastLines(rarText)}");
             return;
         }
@@ -376,8 +392,9 @@ public static class Archiver
         {
             var args = new List<string> { "x", "-y", "-bsp1", "-sccUTF-8", "-o" + destination };
             if (password != null && archive == path) args.Add("-p" + password);
+            args.AddRange(VerifyArgs(false));
             args.Add(archive);
-            var (code, text) = await Proc.RunAsync(SevenZ, args, null, ct, percent);
+            var (code, text) = await Proc.RunAsync(SevenZ, args, null, ct, percent, priority: Priority);
             if (code != 0) throw new IOException($"Arşiv açılamadı (kod {code}): {LastLines(text)}");
         }
 
@@ -401,9 +418,11 @@ public static class Archiver
             case Engine.Rar:
             {
                 var args = new List<string> { "t", "-idq" };
+                if (CpuLimit.Cores is > 0 and var cores) args.Add("-mt" + cores);
                 args.Add(password != null ? "-p" + password : "-p-");
                 args.Add(path);
                 var (code, text) = await Proc.RunAsync(Tools.Require(Tools.Rar(), "WinRAR"), args, null, ct, priority: Priority);
+                if (IsSessionEnding(code)) throw new SessionEndingException();
                 if (code != 0) throw new IOException($"Arşiv doğrulanamadı (kod {code}): {LastLines(text)}");
                 return;
             }
@@ -414,6 +433,8 @@ public static class Archiver
                 if (password != null) args.Add("-p" + password);
                 args.Add(path);
                 var (code, text) = await Proc.RunAsync(SevenZ, args, null, ct, percent, priority: Priority);
+                // Bilgisayar kapanırken kesilen doğrulama, yedeğin bozuk olduğunu göstermez.
+                if (IsSessionEnding(code)) throw new SessionEndingException();
                 if (code != 0) throw new IOException($"Arşiv doğrulanamadı (kod {code}): {LastLines(text)}");
                 return;
             }
@@ -422,6 +443,7 @@ public static class Archiver
 
     private static void VerifyZstd(string path, CancellationToken ct)
     {
+        using var heavy = CpuLimit.HeavyThread();
         using var file = File.OpenRead(path);
         using var zstd = new DecompressionStream(file);
         using var tar = new TarReader(zstd);

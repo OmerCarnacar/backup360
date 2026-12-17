@@ -95,6 +95,15 @@ public partial class SettingsPage
 
         LoadCfg();
 
+        CpuCores.Value = CpuLimit.Cores;
+        CpuHint.Text = $"Bu bilgisayarda {CpuLimit.MachineCores} çekirdek var. Aynı anda çalışan bütün işlerin toplamı bu sınırı aşmaz." +
+            (CpuLimit.SqlServerHere ? $" Bu makinede SQL Server bulundu: varsayılan {CpuLimit.SqlServerDefault} çekirdektir ve yedekler yalnızca boşta kalan işlemciyi kullanır." : "");
+        var work = WorkHours.Load();
+        WorkOn.IsChecked = work.Enabled;
+        WorkStart.Text = work.Start;
+        WorkEnd.Text = work.End;
+        WorkWeekend.IsChecked = work.Weekend;
+
         var s = Notifier.Load();
         MailOn.IsChecked = s.Enabled;
         OnWarn.IsChecked = s.OnWarning;
@@ -114,6 +123,19 @@ public partial class SettingsPage
         // Antrasit temanın vurgusu sabittir (bal sarısı).
         AccentRow.IsEnabled = !ThemeService.IsAntrasit;
     }
+
+    private void SaveLoad_Click(object sender, RoutedEventArgs e) => Ui.Guard(() =>
+    {
+        var work = new WorkHoursSettings { Enabled = WorkOn.IsChecked == true, Start = WorkStart.Text.Trim(), End = WorkEnd.Text.Trim(), Weekend = WorkWeekend.IsChecked == true };
+        WorkHours.Save(work);
+        CpuLimit.Save((int)(CpuCores.Value ?? 0));
+        // Saati mesaiye denk gelen işler artık mesai bitince başlar; kullanıcı bunu kaydederken görsün.
+        var moved = !work.Enabled ? new List<string>() : Db.Jobs().Where(j => j.Schedule.Type is "daily" or "weekly" && WorkHours.Covers(j)
+            && TaskPlanner.LastDue(j.Schedule, DateTime.Now) is { } due && WorkHours.EndOf(work, due) != null).Select(j => $"{j.Name} ({j.Schedule.Time})").ToList();
+        LoadResult.Text = "Kaydedildi. Çekirdek sınırı bundan sonra başlayan işlerde geçerlidir." +
+            (moved.Count > 0 ? $" Saati mesaiye denk geldiği için mesai bitince başlayacak işler: {string.Join(", ", moved)}" : "");
+        return Task.CompletedTask;
+    });
 
     private void SaveGuard_Click(object sender, RoutedEventArgs e) => Ui.Guard(async () =>
     {

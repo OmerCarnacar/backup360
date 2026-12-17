@@ -37,7 +37,7 @@ public static class RestoreCatalog
         {
             if (archive)
             {
-                foreach (var (path, info) in await Cloud.ListHashesAsync(target, folder, ct))
+                foreach (var (path, info) in await Cloud.ListHashesAsync(target, folder, ct, readFiles: false))
                 {
                     var match = Stamped.Match(path[(path.LastIndexOf('/') + 1)..]);
                     if (!match.Success || Formats.All.All(f => f.Extension != match.Groups["ext"].Value)) continue;
@@ -55,6 +55,24 @@ public static class RestoreCatalog
         return points.OrderByDescending(p => p.Stamp, StringComparer.Ordinal).ThenBy(p => p.Item, StringComparer.CurrentCulture).ToList();
     }
 
+    /// <summary>
+    /// Fark ve log yedekleri çoğu zaman ayrı işlerdir ve dayandıkları tam yedek başka bir işin klasöründedir.
+    /// Aynı SQL Server'ı yedekleyen diğer işlerin noktaları da listeye eklenir; ulaşılamayan hedef atlanır.
+    /// </summary>
+    public static async Task<List<RestorePoint>> WithSiblingsAsync(RestorePoint selected, IReadOnlyList<RestorePoint> all, CancellationToken ct)
+    {
+        var list = all.ToList();
+        if (selected.Job.DbEngine != "mssql" || selected.Item.EndsWith("_FULL", StringComparison.OrdinalIgnoreCase)) return list;
+        var folder = BaseOf(selected.Job);
+        foreach (var job in Core.Db.Jobs().Where(j => j.Id != selected.Job.Id && j.Mode == "database" && j.DbEngine == "mssql" && j.DbPort == selected.Job.DbPort
+                     && string.Equals(j.DbServer.Trim(), selected.Job.DbServer.Trim(), StringComparison.OrdinalIgnoreCase) && BaseOf(j) != folder))
+        {
+            try { list.AddRange(await ListAsync(job, ct)); }
+            catch (Exception e) when (e is IOException or InvalidOperationException) { }
+        }
+        return list;
+    }
+
     /// <summary>SQL Server fark ve günlük yedeği tek başına açılmaz: gereken yedek zincirini kurar.</summary>
     public static List<RestorePoint> Chain(RestorePoint selected, IReadOnlyList<RestorePoint> all)
     {
@@ -64,14 +82,18 @@ public static class RestoreCatalog
         var type = Type(selected);
         if (type == "FULL") return new List<RestorePoint> { selected };
 
-        var same = all.Where(p => p.Target == selected.Target && p.Extension == selected.Extension && Db(p) == Db(selected) && string.CompareOrdinal(p.Stamp, selected.Stamp) <= 0).ToList();
-        var full = same.Where(p => Type(p) == "FULL").OrderByDescending(p => p.Stamp, StringComparer.Ordinal).FirstOrDefault()
+        // Aynı yedek birden çok hedefte ve biçimde olabilir: seçilenle aynı hedef ve biçim öne alınır, yoksa diğeri kullanılır.
+        var same = all.Where(p => p.Item.Contains('_') && Db(p) == Db(selected) && string.CompareOrdinal(p.Stamp, selected.Stamp) <= 0)
+            .GroupBy(p => (p.Item, p.Stamp))
+            .Select(g => g.OrderByDescending(p => p.Target == selected.Target).ThenByDescending(p => p.Extension == selected.Extension).First()).ToList();
+        // Fark yedeği yalnızca COPY_ONLY olmayan tam yedeğe dayanır.
+        var full = same.Where(p => Type(p) == "FULL").OrderByDescending(p => type == "DIFF" && !p.Job.DbCopyOnly).ThenByDescending(p => p.Stamp, StringComparer.Ordinal).FirstOrDefault()
                    ?? throw new InvalidOperationException("Bu yedek için gereken tam yedek hedefte bulunamadı.");
         var chain = new List<RestorePoint> { full };
         var last = full;
         if (type == "DIFF") { chain.Add(selected); return chain; }
 
-        var diff = same.Where(p => Type(p) == "DIFF" && string.CompareOrdinal(p.Stamp, full.Stamp) > 0).OrderByDescending(p => p.Stamp, StringComparer.Ordinal).FirstOrDefault();
+        var diff = full.Job.DbCopyOnly ? null : same.Where(p => Type(p) == "DIFF" && string.CompareOrdinal(p.Stamp, full.Stamp) > 0).OrderByDescending(p => p.Stamp, StringComparer.Ordinal).FirstOrDefault();
         if (diff != null) { chain.Add(diff); last = diff; }
         chain.AddRange(same.Where(p => Type(p) == "LOG" && string.CompareOrdinal(p.Stamp, last.Stamp) > 0).OrderBy(p => p.Stamp, StringComparer.Ordinal));
         return chain;
@@ -91,7 +113,7 @@ public static class RestoreEngine
         log($"İndiriliyor: {p.Target}:{p.Path}");
         await Cloud.DownloadFileAsync(p.Target, p.Folder, p.Path, local, ct, s => { if (s.Total > 0) percent?.Invoke((int)(s.Bytes * 100 / s.Total)); });
         var expected = p.Md5.Length > 0 ? p.Md5 : Db.BackupFiles().FirstOrDefault(f => f.Target == p.Target && f.Base == p.Folder && f.Path == p.Path)?.Md5 ?? "";
-        if (expected.Length > 0 && !string.Equals(BackupAudit.Md5Of(local), expected, StringComparison.OrdinalIgnoreCase))
+        if (expected.Length > 0 && !string.Equals(await Task.Run(() => BackupAudit.Md5Of(local, null, ct), ct), expected, StringComparison.OrdinalIgnoreCase))
             throw new BackupCorruptException("İndirilen yedeğin parmak izi farklı; dosya bozulmuş.");
 
         log("Yedek doğrulanıyor...");
@@ -169,7 +191,7 @@ public static class RestoreEngine
         {
             if ((await MsSql.ListAsync(job, ct)).Any(d => string.Equals(d.Name, newName, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException($"{newName} adında veritabanı zaten var; üzerine yazılmaz.");
-            var chain = RestoreCatalog.Chain(selected, all);
+            var chain = RestoreCatalog.Chain(selected, await RestoreCatalog.WithSiblingsAsync(selected, all, ct));
             log($"{chain.Count} yedek dosyası kullanılacak.");
             var root = Path.Combine(await MsSql.BackupFolderAsync(job, ct), "b360restore-" + Guid.NewGuid().ToString("N")[..8]);
             Directory.CreateDirectory(root);

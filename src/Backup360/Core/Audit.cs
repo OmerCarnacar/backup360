@@ -24,6 +24,7 @@ public static class BackupAudit
     /// </summary>
     public static string Md5Of(string file, Action<int>? percent = null, CancellationToken ct = default)
     {
+        using var heavy = CpuLimit.HeavyThread();
         using var s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
         using var md5 = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
         var buffer = new byte[4 << 20];
@@ -100,10 +101,11 @@ public static class BackupAudit
         var runId = Db.StartRun("audit", 0, title);
         log.AttachRun(runId);
         var started = DateTime.Now;
-        var work = WorkFolder.CreateWork();
+        string? work = null;
         var outcome = new BackupRunner.Outcome("failed", "", 0);
         try
         {
+            work = WorkFolder.CreateWork();
             outcome = await ExecuteAsync(deep, work, log, ct);
             return outcome;
         }
@@ -113,16 +115,16 @@ public static class BackupAudit
             outcome = new BackupRunner.Outcome("canceled", "Kullanıcı iptal etti", 0);
             return outcome;
         }
-        catch (Exception e) when (e is IOException or InvalidOperationException)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
-            log.Write("HATA: " + e.Message);
-            outcome = new BackupRunner.Outcome("failed", e.Message, 0);
+            log.Write("HATA: " + RunLog.Describe(e));
+            outcome = new BackupRunner.Outcome("failed", RunLog.Describe(e), 0);
             return outcome;
         }
         finally
         {
-            Db.FinishRun(runId, outcome.Status, outcome.Detail, outcome.Bytes);
-            Paths.TryDeleteTree(work);
+            await BackupRunner.CloseRunAsync(() => Db.FinishRun(runId, outcome.Status, outcome.Detail, outcome.Bytes), log.Write);
+            if (work != null) Paths.TryDeleteTree(work);
             await Notifier.ReportAsync("Yedek denetimi", title, outcome.Status, outcome.Detail, started, outcome.Bytes, log.Write);
             // Bu denetimde yeniden görülmeyen eski denetim sorunları kapanır.
             log.Write($"Bitti: {outcome.Status}");
@@ -153,7 +155,9 @@ public static class BackupAudit
                 {
                     var folder = BaseOf(job);
                     var known = Db.BackupFiles().Where(f => f.Target == target && f.Base == folder).Select(f => f.Path).ToHashSet();
-                    Adopt(job, target, folder, await Cloud.ListHashesAsync(target, folder, ct), known);
+                    // Önce yalnızca adlara bakılır: kaydı olmayan yedek yoksa dosyalar burada bir kez daha okunmaz.
+                    var names = await Cloud.ListHashesAsync(target, folder, ct, readFiles: false);
+                    if (names.Keys.Any(path => !known.Contains(path))) Adopt(job, target, folder, await Cloud.ListHashesAsync(target, folder, ct), known);
                 }
                 catch (IOException e) { log.Write($"  {target}: {e.Message}"); }
             }

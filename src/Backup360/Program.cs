@@ -89,6 +89,8 @@ internal static class Program
         }
 
         Db.Init();
+        // Penceresiz çalışmaların tamamı (yedek, taşıma, denetim, koruma) çekirdek sınırına uyar; arayüz süreci sınırlanmaz.
+        if (args.Length > 0 && args[0].StartsWith("--run-", StringComparison.Ordinal)) CpuLimit.ApplyToThisProcess();
         if (args.Length == 2 && long.TryParse(args[1], out var id))
         {
             if (args[0] == "--run-job") return Headless("job", id);
@@ -143,19 +145,26 @@ internal static class Program
             var now = DateTime.Now;
             var interrupted = TaskPlanner.Interrupted(now);
             var resumed = interrupted.Select(j => j.Id).ToHashSet();
-            foreach (var job in interrupted.Concat(TaskPlanner.Overdue(now)).DistinctBy(j => j.Id))
+            var failed = TaskPlanner.FailedToRetry(now);
+            var retried = failed.Select(j => j.Id).ToHashSet();
+            var ready = WorkHours.Ready(now);
+            var postponed = ready.Select(j => j.Id).ToHashSet();
+            foreach (var job in ready.Concat(interrupted).Concat(TaskPlanner.Overdue(now)).Concat(failed).DistinctBy(j => j.Id))
             {
+                if (WorkHours.TryDefer(job, now)) continue;
                 using (var log = new RunLog("Zamanlama", null))
-                    log.Write(resumed.Contains(job.Id)
+                    log.Write(postponed.Contains(job.Id) ? $"Mesai bitti, ertelenen yedek başlatılıyor: {job.Name}"
+                        : resumed.Contains(job.Id)
                         ? $"Yarıda kalan yedek kaldığı yerden sürdürülüyor: {job.Name}"
+                        : retried.Contains(job.Id) ? $"Hiç yedek alamadan biten iş yeniden deneniyor: {job.Name}"
                         : $"Kaçırılan zamanlanmış yedek başlatılıyor: {job.Name}");
                 var psi = new ProcessStartInfo(AppPaths.ExePath) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = AppPaths.BaseDir };
                 psi.ArgumentList.Add("--run-job");
                 psi.ArgumentList.Add(job.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                psi.Environment[RunLog.TriggerVariable] = "telafi";
+                psi.Environment[RunLog.TriggerVariable] = postponed.Contains(job.Id) ? "ertelenen" : retried.Contains(job.Id) ? "yeniden" : "telafi";
                 Process.Start(psi)?.Dispose();
             }
-            if (TaskPlanner.AuditOverdue(DateTime.Now))
+            if (WorkHours.EndOf(WorkHours.Load(), now) == null && TaskPlanner.AuditOverdue(DateTime.Now))
             {
                 using (var log = new RunLog("Zamanlama", null)) log.Write("Kaçırılan yedek denetimi başlatılıyor");
                 var psi = new ProcessStartInfo(AppPaths.ExePath) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = AppPaths.BaseDir };
@@ -181,7 +190,14 @@ internal static class Program
         }
 
         if (!RansomGuard.Enabled) return 0;
-        var result = RansomGuard.MonitorAsync(CancellationToken.None).GetAwaiter().GetResult();
+        GuardResult result;
+        try { result = RansomGuard.MonitorAsync(CancellationToken.None).GetAwaiter().GetResult(); }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            using var log = new RunLog("Zamanlama", null);
+            log.Write("HATA: Fidye yazılımı denetimi yapılamadı: " + RunLog.Describe(e));
+            return 1;
+        }
         if (result.Alarm) Alert("Fidye yazılımı koruması", RansomGuard.Describe(result), "ransom");
         return result.Alarm ? 1 : 0;
     }
@@ -224,6 +240,13 @@ internal static class Program
 
     private static int RunAudit(bool deep)
     {
+        // Zamanlanmış denetim mesaide başlamaz; çalışmadığı için mesai bitince koruma görevi onu kaçırılmış sayıp başlatır.
+        if (!RunLog.ByUser && WorkHours.EndOf(WorkHours.Load(), DateTime.Now) is { } until)
+        {
+            using var log = new RunLog("Zamanlama", null);
+            log.Write($"Yedek denetimi mesai koruması nedeniyle {until:HH\\:mm} sonrasına ertelendi.");
+            return 0;
+        }
         using var awake = KeepAwake.Begin();
         using var cts = new CancellationTokenSource();
         using var ev = new EventWaitHandle(false, EventResetMode.AutoReset, Launcher.EventName("audit", 0));
@@ -264,7 +287,7 @@ internal static class Program
                 var outcome = BackupRunner.RunAsync(id, null, cts.Token).GetAwaiter().GetResult();
                 if (outcome.Status == "corrupt") Alert(Db.GetJob(id)?.Name ?? id.ToString(), outcome.Detail);
                 if (outcome.Status == "ransomware") Alert(Db.GetJob(id)?.Name ?? id.ToString(), outcome.Detail, "ransom");
-                return outcome.Status is "success" or "warning" or "skipped" ? 0 : 1;
+                return outcome.Status is "success" or "warning" or "skipped" or "deferred" ? 0 : 1;
             }
             return MoveEngine.RunAsync(id, null, cts.Token).GetAwaiter().GetResult().Failed == 0 ? 0 : 1;
         }

@@ -121,6 +121,7 @@ public partial class ProblemsPage
     private void Retry_Click(object sender, RoutedEventArgs e) => Ui.Guard(async () =>
     {
         if (OpenGrid.SelectedItem is not OpenProblemRow { Kind: "job" or "rule" } row) return;
+        if (row.Kind == "job" && Db.GetJob(row.RefId) is { } job && !await Ui.ConfirmWorkHours(job)) return;
         Launcher.Start(row.Kind, row.RefId);
         await Ui.Info($"{row.Job} yeniden başlatıldı. Öğe bu kez tamamlanırsa kaydı kendiliğinden kapanır.");
         Ui.Navigate(this, PageFor(row with { Go = Problems.GoJob }));

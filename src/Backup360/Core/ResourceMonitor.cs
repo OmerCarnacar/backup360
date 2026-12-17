@@ -109,7 +109,7 @@ public sealed class ResourceMonitor : IDisposable
             if (exited) { Children.TryRemove(pid, out _); _cpuTimes.Remove(pid); continue; }
             Add(pid, () => p.TotalProcessorTime);
         }
-        var capacity = wall.TotalMilliseconds * Environment.ProcessorCount;
+        var capacity = wall.TotalMilliseconds * CpuLimit.MachineCores;
         return capacity > 0 ? Math.Clamp(100 * used.TotalMilliseconds / capacity, 0, 100) : 0;
     }
 
