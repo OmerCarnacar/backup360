@@ -1,3 +1,13 @@
+## 2026.12.18.0823
+
+### Düzeltildi
+- "Yedek gecikti" alarmı, işte girilen süre işin çalışma aralığından kısaysa zamanlamaya göre hesaplanıyor (günlük işte 30 saat). Önceden örneğin günde bir çalışan işte 2 saat yazılıysa, yedek başarıyla alınsa bile her gece alarm çıkıyordu
+- Disk alanı alarmı yedek sürerken o işin kullandığı disklerde açılmıyor ve kapanmıyor; karar yedek bitince veriliyor. Önceden yedeğin kendi ara dosyaları boş alanı azaltırken ölçülüyor ve yanlış alarm çıkıyordu
+- Yerel hedef diskte, eski yedeklerin saklama kuralıyla silineceği hesaba katılıyor: hata ancak eski yedekler silindikten sonra da yeni yedek sığmıyorsa veriliyor. Önceden bütün çalışmanın iki katı boş alan aranıyordu
+- Geçici klasör ve SQL Server yedek klasörü için, aynı anda duran en büyük iki yedek dosyası kadar yer (%10 payla) aranıyor. Önceden bütün çalışmanın iki katı aranıyordu; çok veritabanlı işte bu, gerekmeyen onlarca GB demekti
+- SQL Server'ın logu kısa süre OLDEST_PAGE beklemesiyle dolu göstermesi sorun sayılmıyor; bir sonraki checkpoint'te kendiliğinden boşalıyor. Önceden gece yedeği bu yüzden "uyarı" ile bitebiliyordu
+- Durdurulan yedekte tar.xz, tar.gz gibi biçimlerin yarım arşivi geçici klasörde kalmıyor: sıkıştırıcının kapanması bekleniyor, dosya kilitliyse silme yeniden deneniyor
+
 ## 2026.12.17.1031
 
 ### Eklendi
