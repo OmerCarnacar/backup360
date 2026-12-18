@@ -158,7 +158,7 @@ public static class DbHealth
                 log.Wait == "LOG_BACKUP" ? "Hemen log yedeği alın; log boşalır. Sonra düzenli log yedeği planlayın."
                     : WaitFix(log.Wait) + " Log dosyasının diskinde yer açmak ya da üst sınırını yükseltmek geçici çözümdür.",
                 log.Wait == "LOG_BACKUP" ? logBackup : null, log.Wait == "LOG_BACKUP"));
-        else if (log != null && log.PercentUsed >= LogWarnPercent && log.Wait is not ("" or "NOTHING" or "CHECKPOINT"))
+        else if (log != null && log.PercentUsed >= LogWarnPercent && log.Wait is not ("" or "NOTHING" or "CHECKPOINT" or "OLDEST_PAGE"))
             list.Add(new(High, $"Log dosyası %{log.PercentUsed:0} dolu ve boşaltılamıyor ({log.Wait})",
                 log.Wait == "LOG_BACKUP" ? "Log yedeği alın; alınmadıkça log dosyası büyümeye devam eder." : WaitFix(log.Wait),
                 log.Wait == "LOG_BACKUP" ? logBackup : null, log.Wait == "LOG_BACKUP"));

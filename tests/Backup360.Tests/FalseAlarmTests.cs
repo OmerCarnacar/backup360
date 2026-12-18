@@ -1,0 +1,99 @@
+using Backup360.Core;
+using Xunit;
+
+namespace Backup360.Tests;
+
+/// <summary>Sunucuda görülen yanlış alarmlar: başarılı gecenin ardından "Yedek gecikti" ve yedek sürerken "yer yetersiz".</summary>
+public class FalseAlarmTests
+{
+    private const long Gb = 1L << 30;
+
+    [Fact]
+    public void Two_hour_alert_on_a_daily_job_does_not_fire_after_a_good_night()
+    {
+        var daily = new Job { AlertHours = 2, Schedule = new Schedule { Type = "daily", Time = "01:00" } };
+        Assert.Equal(TimeSpan.FromHours(30), Freshness.Limit(daily));
+        daily.AlertHours = 36;
+        Assert.Equal(TimeSpan.FromHours(36), Freshness.Limit(daily));
+        var logs = new Job { AlertHours = 2, Schedule = new Schedule { Type = "minutes", Interval = 15 } };
+        Assert.Equal(TimeSpan.FromHours(2), Freshness.Limit(logs));
+        Assert.Equal(TimeSpan.FromHours(2), Freshness.Limit(new Job { AlertHours = 2 }));
+    }
+
+    /// <summary>Gece işi: 27 veritabanı, gecede 79 GB, en büyük iki dosya 54 ve 20 GB, 4 gün saklanıyor.</summary>
+    private static Job Night(Sandbox s, string temp)
+    {
+        TargetStore.Save(new TargetDefinition { Name = "yedekdisk", Type = "alias", Auth = "none", Path = s.Cloud2 });
+        WorkFolder.Save(temp, 1);
+        var job = new Job
+        {
+            Name = "Gece", Mode = "database", DbEngine = "mssql", DbType = "full", Targets = new() { "yedekdisk" }, KeepDays = 4, Keep = 0,
+            Schedule = new Schedule { Type = "daily", Time = "01:00" },
+        };
+        Db.Save(job);
+        var sizes = new long[] { 54, 20 }.Select(x => x * Gb).Concat(Enumerable.Repeat(5L * Gb / 25, 25)).ToList();
+        for (var day = 4; day >= 1; day--)
+        {
+            var at = DateTime.Today.AddDays(-day).AddHours(1).ToString("yyyy-MM-dd HH:mm:ss");
+            var id = Db.StartRun("job", job.Id, job.Name);
+            Db.FinishRun(id, "success", "", sizes.Sum());
+            Db.Exec("UPDATE runs SET started=$s WHERE id=$i", ("$s", at), ("$i", id));
+            for (var i = 0; i < sizes.Count; i++)
+            {
+                var path = $"{DateTime.Today.AddDays(-day):yyyy-MM-dd}/DB{i}_FULL.bak.7z";
+                Db.RecordBackup("yedekdisk", "Backup360/Gece", path, job.Id, job.Name, sizes[i], "");
+                Db.Exec("UPDATE backup_files SET created=$c WHERE path=$p", ("$c", at), ("$p", path));
+            }
+        }
+        return job;
+    }
+
+    [Fact]
+    public void Night_job_with_retention_needs_no_alarm_for_the_same_free_space_as_on_the_server()
+    {
+        using var s = new Sandbox();
+        var temp = Directory.CreateDirectory(Path.Combine(s.Root, "gecici")).FullName;
+        var job = Night(s, temp);
+        Assert.Equal((54L + 20) * Gb * 11 / 10, DiskSpace.WorkNeed(job));
+        (string, long, long)? Disk(string p) => p.StartsWith(s.Cloud2, StringComparison.OrdinalIgnoreCase) ? ("Y:\\", 123 * Gb, 500 * Gb) : ("C:\\", 105 * Gb, 476 * Gb);
+        Assert.Empty(DiskSpace.Check(Db.Jobs(), Disk));
+
+        // Geçici diskte gerçekten yer yoksa yine söylenir.
+        (string, long, long)? Small(string p) => p.StartsWith(s.Cloud2, StringComparison.OrdinalIgnoreCase) ? ("Y:\\", 123 * Gb, 500 * Gb) : ("C:\\", 60 * Gb, 476 * Gb);
+        var c = Assert.Single(DiskSpace.Check(Db.Jobs(), Small));
+        Assert.Equal(("C:\\", Problems.Error), (c.Root, c.Level));
+
+        // 10 GB boş olsa da sığar: süresi dolan en eski gece yeni yedekten önce silinir (yalnızca "dolmak üzere" uyarısı).
+        (string, long, long)? Tight(string p) => p.StartsWith(s.Cloud2, StringComparison.OrdinalIgnoreCase) ? ("Y:\\", 10 * Gb, 400 * Gb) : ("C:\\", 105 * Gb, 476 * Gb);
+        Assert.Equal(Problems.Warning, Assert.Single(DiskSpace.Check(Db.Jobs(), Tight)).Level);
+        // Saklama süresi uzatılınca silinecek yedek kalmaz: yeni yedek sığmıyor, hata.
+        job.KeepDays = 5;
+        Db.Save(job);
+        (string, long, long)? Full(string p) => p.StartsWith(s.Cloud2, StringComparison.OrdinalIgnoreCase) ? ("Y:\\", 10 * Gb, 400 * Gb) : ("C:\\", 105 * Gb, 476 * Gb);
+        var y = Assert.Single(DiskSpace.Check(Db.Jobs(), Full), i => i.Root == "Y:\\");
+        Assert.Equal(Problems.Error, y.Level);
+        Assert.Contains("eski yedekler silindikten sonra da", y.Message);
+    }
+
+    [Fact]
+    public void Disk_used_by_a_running_backup_is_neither_raised_nor_cleared()
+    {
+        using var s = new Sandbox();
+        var temp = Directory.CreateDirectory(Path.Combine(s.Root, "gecici")).FullName;
+        var job = Night(s, temp);
+        long cFree = 30 * Gb;
+        (string, long, long)? Disk(string p) => p.StartsWith(s.Cloud2, StringComparison.OrdinalIgnoreCase) ? ("Y:\\", 123 * Gb, 500 * Gb) : ("C:\\", cFree, 476 * Gb);
+
+        Assert.Empty(DiskSpace.Raise(Db.Jobs(), Disk, _ => true).All);
+        Assert.DoesNotContain(Problems.List(0, true), p => p.Kind == DiskSpace.Kind);
+        Assert.Single(DiskSpace.Raise(Db.Jobs(), Disk, _ => false).New);
+        cFree = 200 * Gb;
+        DiskSpace.Raise(Db.Jobs(), Disk, _ => true);
+        Assert.Single(Problems.List(0, true), p => p.Kind == DiskSpace.Kind);   // yedek sürerken kapanmaz da
+        DiskSpace.Raise(Db.Jobs(), Disk, _ => false);
+        Assert.DoesNotContain(Problems.List(0, true), p => p.Kind == DiskSpace.Kind);
+
+        using (RunGate.TryEnter($"job-{job.Id}")) Assert.True(DiskSpace.Running(job));
+        Assert.False(DiskSpace.Running(job));
+    }
+}

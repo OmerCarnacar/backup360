@@ -254,7 +254,7 @@ public static class Preflight
     public static (bool Fail, string Message)? LogIssue(string db, MsSql.LogState? state, string dbType)
     {
         if (MsSql.LogCheck(db, state, dbType) is { } known) return (known.Fail, known.Fail ? known.Message : $"{db}: {known.Message}");
-        if (state == null || dbType == "log" || state.CanGrow || state.PercentUsed < FixedLogWarnPercent || state.Wait is "" or "NOTHING" or "CHECKPOINT") return null;
+        if (state == null || dbType == "log" || state.CanGrow || state.PercentUsed < FixedLogWarnPercent || state.Wait is "" or "NOTHING" or "CHECKPOINT" or "OLDEST_PAGE") return null;
         var percent = state.PercentUsed.ToString("0", CultureInfo.GetCultureInfo("tr-TR"));
         return (false, $"{db}: işlem günlüğü %{percent} dolu ve log dosyası daha fazla büyüyemiyor ({state.Wait}). Dolarsa veritabanına yazılamaz ve yedek alınamaz." +
             (state.Wait == "LOG_BACKUP" ? " Gece olmadan log yedeği alın ve log yedeği işinin çalıştığına bakın." : ""));

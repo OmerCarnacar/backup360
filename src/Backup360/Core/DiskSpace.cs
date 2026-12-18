@@ -45,6 +45,21 @@ public static class DiskSpace
         return list;
     }
 
+    /// <summary>
+    /// Geçici klasörde ve SQL Server yedek klasöründe aynı anda duran dosyalar: biri hazırlanırken öncekisi gönderilir,
+    /// yani en büyük iki yedek dosyası (son başarılı çalışmanın) ve %10 pay. Dosya kaydı yoksa <see cref="Need"/>.
+    /// Önceden bütün çalışmanın iki katı aranıyordu; 27 veritabanlık işte bu, hiç gerekmeyen 158 GB demekti.
+    /// </summary>
+    public static long WorkNeed(Job job)
+    {
+        var started = Db.Query("SELECT started FROM runs WHERE kind='job' AND ref_id=$j AND status IN ('success','warning') ORDER BY id DESC LIMIT 1",
+            r => r.GetString(0), ("$j", job.Id)).FirstOrDefault();
+        if (started == null) return Need(job);
+        var sizes = Db.Query("SELECT MAX(size) FROM backup_files WHERE job_id=$j AND created>=$s GROUP BY path ORDER BY 1 DESC LIMIT 2",
+            r => r.IsDBNull(0) ? 0L : r.GetInt64(0), ("$j", job.Id), ("$s", started));
+        return sizes.Count == 0 ? Need(job) : Math.Max(MinNeed, sizes.Sum() * 11 / 10);
+    }
+
     /// <summary>Bir çalışmanın en çok ne kadar yer kaplayabileceği: son başarılı yedeklerin en büyüğünün iki katı.</summary>
     public static long Need(Job job)
     {
@@ -148,7 +163,11 @@ public static class DiskSpace
         return why + when + (left >= DiskOutlook.Horizon ? "" : advice);
     }
 
-    /// <summary>Disk başına değerlendirme. Aynı diski kullanan işlerin en büyük ihtiyacı esas alınır.</summary>
+    /// <summary>
+    /// Disk başına değerlendirme. Geçici ve SQL yedek klasörü için <see cref="WorkNeed"/> aranır. Yerel hedefte
+    /// yalnızca boş alana bakılmaz: saklama kuralı eski yedekleri sileceği için tahmin (<see cref="Forecast"/>)
+    /// esas alınır; tahmin yapılamıyorsa son yedeklere göre gereken alan aranır.
+    /// </summary>
     public static List<DiskIssue> Check(IEnumerable<Job> jobs, Func<string, (string Root, long Free, long Total)?>? measure = null)
     {
         measure ??= Measure;
@@ -156,10 +175,12 @@ public static class DiskSpace
         var disks = new Dictionary<string, (long Free, long Total, long Need, SortedSet<string> Uses)>(StringComparer.OrdinalIgnoreCase);
         foreach (var job in jobs)
         {
-            var need = Need(job);
+            var work = WorkNeed(job);
+            var forecast = Forecast(job, measure).Where(f => f.DailyBytes > 0).Select(f => f.Root).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var (path, use) in Locations(job))
             {
                 if (measure(path) is not { } m) continue;
+                var need = !use.Contains("hedef") ? work : forecast.Contains(m.Root) ? 0 : Need(job);
                 var d = disks.TryGetValue(m.Root, out var known) ? known : (Free: m.Free, Total: m.Total, Need: 0L, Uses: new SortedSet<string>());
                 d.Uses.Add($"{job.Name}: {use}");
                 disks[m.Root] = (m.Free, m.Total, Math.Max(d.Need, need), d.Uses);
@@ -177,21 +198,39 @@ public static class DiskSpace
                 issues.Add(new DiskIssue(root, uses, d.Free, d.Total, d.Need, Problems.Warning,
                     $"{root} diski dolmak üzere: boş {Size(d.Free)} (%{percent:0}). Kullanan: {uses}."));
         }
-        // Yer henüz varken de haber verilir: saklama kurallarına göre disk birkaç gün içinde dolacaksa.
-        foreach (var job in jobs.Where(j => j.Schedule.Type != "none"))
+        // Saklama kuralına göre bir sonraki yedek sığmıyorsa hata; birkaç gün içinde dolacaksa önceden uyarı.
+        foreach (var job in jobs)
             foreach (var f in Forecast(job, measure))
-                if (f.DaysLeft < WarnDays && disks.TryGetValue(f.Root, out var d) && !issues.Any(i => string.Equals(i.Root, f.Root, StringComparison.OrdinalIgnoreCase)))
-                    issues.Add(new DiskIssue(f.Root, string.Join(", ", d.Uses), f.Free, f.Total, d.Need, Problems.Warning,
-                        $"{f.Root} diski dolacak ({job.Name}): boş {Size(f.Free)}, günde yaklaşık {Size(f.DailyBytes)} yazılıyor; {Outlook(f)}"));
+            {
+                if (f.DailyBytes <= 0 || !disks.TryGetValue(f.Root, out var d) || issues.Any(i => i.Level == Problems.Error && string.Equals(i.Root, f.Root, StringComparison.OrdinalIgnoreCase))) continue;
+                var now = f.DaysLeft < 1;
+                if (!now && (job.Schedule.Type == "none" || !(f.DaysLeft < WarnDays))) continue;
+                issues.RemoveAll(i => string.Equals(i.Root, f.Root, StringComparison.OrdinalIgnoreCase));
+                issues.Add(new DiskIssue(f.Root, string.Join(", ", d.Uses), f.Free, f.Total, d.Need, now ? Problems.Error : Problems.Warning,
+                    now ? $"{f.Root} diskinde yer yetersiz ({job.Name}): boş {Size(f.Free)}, eski yedekler silindikten sonra da bir sonraki yedeğe yer yetmiyor.{(f.MaxKeepDays is { } k ? $" Bu işte en çok {k} günlük yedek saklayın." : "")} Kullanan: {string.Join(", ", d.Uses)}."
+                        : $"{f.Root} diski dolacak ({job.Name}): boş {Size(f.Free)}, günde yaklaşık {Size(f.DailyBytes)} yazılıyor; {Outlook(f)}"));
+            }
         return issues;
     }
 
+    public static bool Running(Job job)
+    {
+        using var gate = RunGate.TryEnter($"job-{job.Id}");
+        return gate == null;
+    }
+
     /// <summary>Sorunlu diskler için kayıt açar, düzelenlerin kaydını kapatır; yalnızca yeni açılanlar döner (e-posta bir kez gider).</summary>
-    public static (List<DiskIssue> All, List<DiskIssue> New) Raise(IEnumerable<Job> jobs, Func<string, (string Root, long Free, long Total)?>? measure = null)
+    /// <remarks>
+    /// Yedek süren diskler o an değerlendirilmez: boş alanı çalışan yedeğin kendi ara dosyaları azaltır, ölçüm yanıltır.
+    /// Kayıt ne açılır ne kapanır; iş bitince sonraki denetimde karar verilir. busy verilmezse çalışan işler kilitlerinden bulunur.
+    /// </remarks>
+    public static (List<DiskIssue> All, List<DiskIssue> New) Raise(IEnumerable<Job> jobs, Func<string, (string Root, long Free, long Total)?>? measure = null, Func<Job, bool>? busy = null)
     {
         var list = jobs.ToList();
-        var issues = Check(list, measure);
-        var checkedRoots = list.SelectMany(Locations).Select(l => (measure ?? Measure)(l.Path)?.Root).Where(r => r != null).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        busy ??= Running;
+        var busyRoots = list.Where(busy).SelectMany(Locations).Select(l => (measure ?? Measure)(l.Path)?.Root).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var issues = Check(list, measure).Where(i => !busyRoots.Contains(i.Root)).ToList();
+        var checkedRoots = list.SelectMany(Locations).Select(l => (measure ?? Measure)(l.Path)?.Root).Where(r => r != null && !busyRoots.Contains(r)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var root in checkedRoots.Where(r => !issues.Any(i => string.Equals(i.Root, r, StringComparison.OrdinalIgnoreCase))))
             Problems.ResolveItem(Kind, root!);
         var raised = new List<DiskIssue>();

@@ -180,6 +180,9 @@ public class PreflightTests
         Assert.Null(Preflight.LogIssue("ERP", new MsSql.LogState(75, "LOG_BACKUP", CanGrow: true), "full"));
         Assert.Null(Preflight.LogIssue("ERP", new MsSql.LogState(75, "NOTHING", CanGrow: false), "full"));
         Assert.Null(Preflight.LogIssue("ERP", new MsSql.LogState(60, "LOG_BACKUP", CanGrow: false), "full"));
+        // Bir sonraki checkpoint'te kendiliğinden boşalır: gece yedeği "uyarı" ile bitmemeli.
+        Assert.Null(Preflight.LogIssue("msdb", new MsSql.LogState(95, "OLDEST_PAGE", CanGrow: false), "full"));
+        Assert.Null(MsSql.LogCheck("msdb", new MsSql.LogState(95, "OLDEST_PAGE"), "full"));
         var near = Preflight.LogIssue("ERP", new MsSql.LogState(75, "LOG_BACKUP", CanGrow: false), "full")!.Value;
         Assert.False(near.Fail);
         Assert.Contains("%75 dolu ve log dosyası daha fazla büyüyemiyor", near.Message);

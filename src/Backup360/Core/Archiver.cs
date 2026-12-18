@@ -159,9 +159,18 @@ public static class Archiver
         }
     }
 
+    /// <summary>Öldürülen araç dosyayı birkaç yüz milisaniye daha açık tutabilir; kilitliyse kısa aralıklarla yeniden denenir.</summary>
     private static void TryDelete(string path)
     {
-        try { File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        for (var attempt = 0; ; attempt++)
+        {
+            try { File.Delete(path); return; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (attempt >= 10 || !File.Exists(path)) return;
+                Thread.Sleep(200);
+            }
+        }
     }
 
     private static IEnumerable<string> ExcludeArgs(ArchiveRequest req) => req.Excludes.Select(x => "-xr!" + x);
@@ -337,6 +346,13 @@ public static class Archiver
         catch (IOException)
         {
             // Sıkıştırıcı erken kapandıysa asıl neden aşağıdaki çıkış kodundadır.
+        }
+        catch
+        {
+            // İptal: sıkıştırıcı kapanmadan dönülürse yarım arşiv hâlâ açıktır ve silinemez, geçici klasörde kalırdı.
+            Proc.TryKill(p);
+            await p.WaitForExitAsync(CancellationToken.None);
+            throw;
         }
         await p.WaitForExitAsync(CancellationToken.None);
         ct.ThrowIfCancellationRequested();

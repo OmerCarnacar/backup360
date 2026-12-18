@@ -1013,7 +1013,7 @@ public static class BackupRunner
     {
         try
         {
-            var (all, raised) = DiskSpace.Raise(Db.Jobs());
+            var (all, raised) = DiskSpace.Raise(Db.Jobs(), busy: j => j.Id != job.Id && DiskSpace.Running(j));
             foreach (var i in all.Where(i => i.Uses.Contains(job.Name + ":", StringComparison.Ordinal)))
                 log.Write($"  {(i.Level == Problems.Error ? "Disk alanı yetersiz" : "Disk alanı azalıyor")}: {i.Message}");
             foreach (var i in raised) await Notifier.ReportDiskAsync(i, log.Write);

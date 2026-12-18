@@ -322,7 +322,7 @@ public static class MsSql
         var reason = state.Wait is "" or "NOTHING" ? "" : $" due to '{state.Wait}'";
         if (state.PercentUsed >= LogFullPercent && !state.CanGrow)
             return (true, $"The transaction log for database '{db}' is full{reason} (%{percent} dolu, dosya büyüyemiyor). Yedek başlatılmadı: SQL Server bu durumda yedeği saatlerce bekletip sonunda hata veriyor.");
-        if (state.PercentUsed >= LogWarnPercent && state.Wait is not ("" or "NOTHING" or "CHECKPOINT"))
+        if (state.PercentUsed >= LogWarnPercent && state.Wait is not ("" or "NOTHING" or "CHECKPOINT" or "OLDEST_PAGE"))
             return (false, $"işlem günlüğü %{percent} dolu ve boşaltılamıyor ({state.Wait}); dolarsa veritabanına yazılamaz ve yedek alınamaz." +
                 (state.Wait == "LOG_BACKUP" ? " Bu veritabanı için düzenli log yedeği alın." : ""));
         return null;

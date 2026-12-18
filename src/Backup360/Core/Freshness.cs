@@ -14,12 +14,13 @@ public static class Freshness
     /// <summary>
     /// Son başarılı yedeğin en çok ne kadar eski olabileceği; alarm kapalıysa null.
     /// AlertHours 0 ise zamanlamadan hesaplanır: iki çalışma arası + payı (en az 2 saat, aralığın dörtte biri).
-    /// Elle çalıştırılan işte otomatik alarm yoktur.
+    /// Elle girilen süre işin çalışma aralığından kısaysa da zamanlamadan hesaplanır: günde bir çalışan işte 2 saat,
+    /// yedek her gece başarıyla alınsa bile her gece alarm demektir. Elle çalıştırılan işte otomatik alarm yoktur.
     /// </summary>
     public static TimeSpan? Limit(Job job)
     {
         if (job.AlertHours < 0) return null;
-        if (job.AlertHours > 0) return TimeSpan.FromHours(job.AlertHours);
+        if (job.AlertHours > 0 && (Every(job.Schedule) is not { } every || TimeSpan.FromHours(job.AlertHours) >= every)) return TimeSpan.FromHours(job.AlertHours);
         return Automatic(job.Schedule);
     }
 
