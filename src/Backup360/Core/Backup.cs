@@ -248,9 +248,24 @@ public static class BackupRunner
     /// Klasörün parmak izi: dosya sayısı, toplam boyut ve en son değişiklik. İşte hariç tutulanlar
     /// sayılmaz; böylece node_modules gibi atlanan bir klasördeki değişiklik projeyi "değişmiş" göstermez.
     /// </summary>
-    private static (int Count, long Size, DateTime Last) Scan(string dir, Func<string, bool> excluded)
+    /// <summary>
+    /// Klasörün parmak izi; dosyalar açılmaz, yalnızca dizin bilgisi okunur. Her dosyanın göreli yolu, boyutu ve
+    /// değiştirilme zamanı özetlenir: ad değiştirme, taşıma ya da eski tarihli dosyayla yer değiştirme de fark edilir.
+    /// Önceden yalnızca dosya sayısı, toplam boyut ve en yeni tarih karşılaştırılıyordu; bu üçünü değiştirmeyen
+    /// değişiklik (ör. dosya adını değiştirmek) "değişmedi" sayılıp yedeklenmiyordu.
+    /// </summary>
+    public static string Fingerprint(IEnumerable<(string Path, long Size, DateTime Written)> files)
+    {
+        var list = files.Select(f => $"{f.Path.Replace('\\', '/')}|{f.Size}|{f.Written.ToUniversalTime().Ticks}").ToList();
+        list.Sort(StringComparer.Ordinal);
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", list))))[..32];
+        return $"v2|{list.Count}|{digest}";
+    }
+
+    private static (int Count, long Size, DateTime Last, string Print) Scan(string dir, Func<string, bool> excluded)
     {
         int count = 0; long size = 0; var last = DateTime.MinValue;
+        var files = new List<(string, long, DateTime)>();
         var pending = new Stack<DirectoryInfo>();
         pending.Push(new DirectoryInfo(dir));
         while (pending.Count > 0)
@@ -267,10 +282,11 @@ public static class BackupRunner
                     count++;
                     size += file.Length;
                     if (file.LastWriteTime > last) last = file.LastWriteTime;
+                    files.Add((Path.GetRelativePath(dir, file.FullName), file.Length, file.LastWriteTimeUtc));
                 }
             }
         }
-        return (count, size, last);
+        return (count, size, last, Fingerprint(files));
     }
 
     private static readonly Regex StampedName = new(@"^(?<item>.+)_\d{8}-\d{6}\.[A-Za-z0-9.]+$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -334,24 +350,32 @@ public static class BackupRunner
             }
             foreach (var dir in folders)
             {
-                var (count, size, last) = Scan(dir.FullName, excluded);
+                var (count, size, last, print) = Scan(dir.FullName, excluded);
                 if (count == 0) { log.Write($"  boş klasör atlandı: {dir.Name}"); continue; }
-                Add(prefix + Cloud.SafeName(dir.Name), parent + Cloud.SafeName(dir.Name), new List<string> { dir.FullName }, count, size, last);
+                Add(prefix + Cloud.SafeName(dir.Name), parent + Cloud.SafeName(dir.Name), new List<string> { dir.FullName }, last, print, $"{count}|{size}|{last.Ticks}");
             }
             if (loose.Count > 0)
-                Add(prefix + "_KokDosyalar", parent + "_KokDosyalar", loose.Select(f => f.FullName).ToList(), loose.Count, loose.Sum(f => f.Length), loose.Max(f => f.LastWriteTime));
+                Add(prefix + "_KokDosyalar", parent + "_KokDosyalar", loose.Select(f => f.FullName).ToList(), loose.Max(f => f.LastWriteTime), Fingerprint(loose.Select(f => (f.Name, f.Length, f.LastWriteTimeUtc))),
+                    $"{loose.Count}|{loose.Sum(f => f.Length)}|{loose.Max(f => f.LastWriteTime).Ticks}");
         }
         return items;
 
-        void Add(string name, string remotePath, List<string> paths, int count, long size, DateTime last)
+        void Add(string name, string remotePath, List<string> paths, DateTime last, string fingerprint, string legacy)
         {
             if (job.DaysFilter > 0 && last < DateTime.Now.AddDays(-job.DaysFilter))
             {
                 log.Write($"  son {job.DaysFilter} günde değişmedi, atlandı: {name}");
                 return;
             }
-            var fingerprint = $"{count}|{size}|{last.Ticks}";
-            if (job.OnlyChanged && Db.GetFingerprint(job.Id, name) == fingerprint)
+            var stored = job.OnlyChanged ? Db.GetFingerprint(job.Id, name) : null;
+            // Önceki sürümün kaydı (sayı|boyut|tarih) tutuyorsa güncelleme yüzünden her şey baştan yedeklenmez:
+            // bir kez değişmedi sayılır ve kayıt yeni biçime çevrilir.
+            if (stored != null && stored == legacy)
+            {
+                Db.SetFingerprint(job.Id, name, fingerprint);
+                stored = fingerprint;
+            }
+            if (job.OnlyChanged && stored == fingerprint)
             {
                 // Değişmeyen klasör ancak yedeği hâlâ yerindeyse atlanır; yedek silinmişse yeniden alınır.
                 kept ??= KeptLocally(job);

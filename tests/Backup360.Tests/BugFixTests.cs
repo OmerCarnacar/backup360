@@ -276,8 +276,17 @@ public class BugFixTests
         var job = new Job { Name = "Iz", Mode = "dated", UseDateFolder = false, DatedOutput = "archive", OnlyChanged = true, Sources = new() { Path.Combine(s.Root, "Kod") }, Formats = new() { "zip" }, Targets = new() { "gdrive" } };
         Db.Save(job);
         Assert.Equal("success", (await BackupRunner.RunAsync(job.Id, null, default)).Status);
+        var print = Db.GetFingerprint(job.Id, "Proje")!;
+        Assert.StartsWith("v2|2|", print);
+        Assert.Single(Directory.GetFiles(s.Cloud1, "*", SearchOption.AllDirectories));
+
+        // Önceki sürümün kaydı: güncellemeden sonraki ilk çalışma her şeyi baştan yedeklemez, kaydı yeni biçime çevirir.
         var last = new[] { Path.Combine(project, "alt", "a.txt"), Path.Combine(project, "b.txt") }.Max(File.GetLastWriteTime);
-        Assert.Equal($"2|8|{last.Ticks}", Db.GetFingerprint(job.Id, "Proje"));
+        Db.SetFingerprint(job.Id, "Proje", $"2|8|{last.Ticks}");
+        await Task.Delay(1100);
+        Assert.Equal("Değişiklik yok", (await BackupRunner.RunAsync(job.Id, null, default)).Detail);
+        Assert.Equal(print, Db.GetFingerprint(job.Id, "Proje"));
+        Assert.Single(Directory.GetFiles(s.Cloud1, "*", SearchOption.AllDirectories));
     }
 
     [Fact]

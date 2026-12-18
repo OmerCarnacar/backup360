@@ -225,6 +225,55 @@ public class BackupTests
     }
 
     [Fact]
+    public async Task Renamed_or_swapped_file_is_noticed_without_opening_files()
+    {
+        using var s = new Sandbox();
+        var root = Directory.CreateDirectory(Path.Combine(s.Root, "Projeler")).FullName;
+        var old = new DateTime(2025, 6, 1, 9, 0, 0);
+        foreach (var n in new[] { "Muhasebe", "Satis" })
+        {
+            Directory.CreateDirectory(Path.Combine(root, n));
+            foreach (var f in new[] { "a.txt", "b.txt" })
+            {
+                File.WriteAllText(Path.Combine(root, n, f), "1234");
+                File.SetLastWriteTime(Path.Combine(root, n, f), old);
+            }
+        }
+        var job = Job("Projeler", "dated", root);
+        Db.Save(job);
+        Assert.Equal("success", (await BackupRunner.RunAsync(job.Id, null, default)).Status);
+        Assert.Equal(2, Files(s.Cloud1).Length);
+
+        // Ad değişti: dosya sayısı, toplam boyut ve en yeni tarih aynı kaldı.
+        File.Move(Path.Combine(root, "Satis", "b.txt"), Path.Combine(root, "Satis", "c.txt"));
+        await Task.Delay(1100);
+        Assert.Equal("success", (await BackupRunner.RunAsync(job.Id, null, default)).Status);
+        Assert.Equal(2, Files(s.Cloud1).Count(f => f.Contains("/Satis_")));
+        Assert.Single(Files(s.Cloud1), f => f.Contains("/Muhasebe_"));
+
+        // Eski tarihli, aynı boyutta başka bir dosyayla yer değiştirme.
+        var swapped = Path.Combine(root, "Muhasebe", "a.txt");
+        File.WriteAllText(swapped, "9876");
+        File.SetLastWriteTime(swapped, old.AddDays(-30));
+        await Task.Delay(1100);
+        Assert.Equal("success", (await BackupRunner.RunAsync(job.Id, null, default)).Status);
+        Assert.Equal(2, Files(s.Cloud1).Count(f => f.Contains("/Muhasebe_")));
+
+        await Task.Delay(1100);
+        Assert.Equal("Değişiklik yok", (await BackupRunner.RunAsync(job.Id, null, default)).Detail);
+    }
+
+    [Fact]
+    public void Fingerprint_ignores_listing_order_but_not_names()
+    {
+        var t = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var a = BackupRunner.Fingerprint(new[] { ("x\\a.txt", 4L, t), ("b.txt", 4L, t) });
+        Assert.Equal(a, BackupRunner.Fingerprint(new[] { ("b.txt", 4L, t), ("x/a.txt", 4L, t) }));
+        Assert.NotEqual(a, BackupRunner.Fingerprint(new[] { ("x/a.txt", 4L, t), ("c.txt", 4L, t) }));
+        Assert.NotEqual(a, BackupRunner.Fingerprint(new[] { ("x/a.txt", 4L, t), ("b.txt", 4L, t.AddSeconds(-1)) }));
+    }
+
+    [Fact]
     public async Task Dated_mode_by_folder_date_uses_last_change_day()
     {
         using var s = new Sandbox();
