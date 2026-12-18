@@ -1,3 +1,9 @@
+## 2026.12.18.0848
+
+### Düzeltildi
+- Klasör yedeklemesinde "değişmedi, atlandı" kararı her dosyanın adına, boyutuna ve değiştirilme tarihine bakarak veriliyor; dosyalar yine açılmıyor ve sıkıştırılmıyor. Önceden yalnızca dosya sayısı, toplam boyut ve en yeni tarih karşılaştırılıyordu: dosya adını değiştirmek, dosyayı başka alt klasöre taşımak ya da eski tarihli aynı boyutta bir dosyayla yer değiştirmek fark edilmiyor, proje yedeklenmiyordu
+- Güncellemeden sonraki ilk çalışmada projeler baştan yedeklenmiyor: önceki sürümün kaydı tutuyorsa proje bir kez değişmedi sayılıyor ve kayıt yeni biçime çevriliyor
+
 ## 2026.12.18.0823
 
 ### Düzeltildi
