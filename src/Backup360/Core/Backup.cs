@@ -510,6 +510,8 @@ public static class BackupRunner
         public bool Warnings { get; set; }
         /// <summary>Yedek gönderildikten sonra doğan uyarının özeti (ör. eskiler silinemedi).</summary>
         public string? Notice { get; set; }
+        /// <summary>Çalışma başındaki uyarının açıklaması (Always On); gönderim sırasında doğan uyarı (Notice) önce gelir.</summary>
+        public string? Hint { get; init; }
         public bool Corrupt { get; private set; }
         public List<string> Errors { get; } = new();
         /// <summary>Doluysa arşivler gönderimden sonra da burada kalır.</summary>
@@ -685,7 +687,11 @@ public static class BackupRunner
     {
         var status = run.Corrupt ? "corrupt" : run.Errors.Count > 0 ? "failed" : run.Warnings ? "warning" : "success";
         var detail = run.Errors.Count > 0 ? (run.Corrupt ? "YEDEK BOZUK: " : "") + string.Join(" ; ", run.Errors.Take(5))
-            : run.Warnings ? run.Notice ?? "Bazı dosyalar yedeklenemedi; hangileri olduğu Sorunlar sayfasında."
+            // Veritabanı işinde uyarı dosyadan değil sunucudan gelir (Always On, geri yükleme sınavı): önceden burada da
+            // "Bazı dosyalar yedeklenemedi" yazıyordu.
+            : run.Warnings ? run.Notice ?? run.Hint ?? (run.Job.Mode == "database"
+                ? "Uyarılarla bitti; nedeni Sorunlar sayfasında ve çalışmanın günlüğünde."
+                : "Bazı dosyalar yedeklenemedi; hangileri olduğu Sorunlar sayfasında.")
             : summary;
         run.Log.Write($"Bitti: {status}");
         return new Outcome(status, detail, run.Total);
@@ -1085,6 +1091,7 @@ public static class BackupRunner
         Stage(log, "scan", "Veritabanları listeleniyor");
         var plan = new List<(string Name, Func<Task<(string File, bool Compressed)>> Produce)>();
         var warnings = false;
+        string? notice = null;
         var restoreSkipped = false;   // çalışma sırasında doğan uyarı: geri yükleme sınavı yapılamadı ya da replika geride kaldı
         var preErrors = new List<string>();
         var progress = new ProduceProgress(log);
@@ -1135,7 +1142,11 @@ public static class BackupRunner
                 var sameDisk = job.DeleteOldestWhenFull
                     ? job.Targets.Where(t => Cloud.LocalRoot(t) is { } root && string.Equals(Path.GetPathRoot(Path.GetFullPath(root)), Path.GetPathRoot(Path.GetFullPath(dir)), StringComparison.OrdinalIgnoreCase)).ToList()
                     : new List<string>();
-                if (chosen.Any(d => d.InAg)) warnings |= await CheckAlwaysOnAsync(job, log, ct);
+                if (chosen.Any(d => d.InAg) && await CheckAlwaysOnAsync(job, log, ct))
+                {
+                    warnings = true;
+                    notice ??= "Always On uyarısı var; ayrıntı Sorunlar sayfasında. Yedekler alındı.";
+                }
                 var compress = false;
                 // SQL Server kendi sıkıştırmasını 7-Zip'ten çok daha az işlemciyle yapar; SQL Server makinesinde her zaman kullanılır.
                 if (job.LowImpact || CpuLimit.SqlServerHere)
@@ -1326,7 +1337,7 @@ public static class BackupRunner
                 break;
         }
 
-        var run = new ItemRun(job, work, baseFolder, stamp, password, log, plan.Count * job.Formats.Count) { Warnings = warnings, LocalFolder = WorkFolder.RunDirectory(space.Store, runFolder) };
+        var run = new ItemRun(job, work, baseFolder, stamp, password, log, plan.Count * job.Formats.Count) { Warnings = warnings, Hint = notice, LocalFolder = WorkFolder.RunDirectory(space.Store, runFolder) };
         run.Errors.AddRange(preErrors);
         progress.Board = run.Board;
         if (IsSqlLog(job)) await SendPendingLogsAsync(run, ct);

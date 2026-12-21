@@ -88,6 +88,25 @@ public sealed class JobDetailWindow : WUI.FluentWindow
             else line.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
             forecast.Children.Add(line);
         }
+        // Yerel hedefte gerçekte ne durduğu: eski yedekler silindi mi, diskte başka ne yer kaplıyor. Dosya adları
+        // arka planda okunur; pencere açılışını bekletmez.
+        var dispatcher = Dispatcher;
+        _ = Task.Run(() => RetentionView.Read(job)).ContinueWith(t =>
+        {
+            if (t.IsFaulted) return;
+            dispatcher.BeginInvoke(() => ShowRetention(t.Result));
+        }, TaskScheduler.Default);
+        void ShowRetention(List<RetentionReport> reports)
+        {
+            foreach (var report in reports)
+                foreach (var (text, danger) in RetentionView.Describe(job, report))
+                {
+                    var line = new TextBlock { Text = text, FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) };
+                    if (danger) { line.Foreground = Fmt.Danger; line.FontWeight = FontWeights.SemiBold; }
+                    else line.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+                    forecast.Children.Add(line);
+                }
+        }
         Grid.SetRow(forecast, 3);
         root.Children.Add(forecast);
 

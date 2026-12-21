@@ -119,6 +119,25 @@ internal static class Program
             return 0;
         }
 
+        // Tek pencere: program açıkken yeniden başlatılırsa ikinci örnek açılmaz, açık olan öne gelir. Önceden her
+        // başlatma yeni bir giriş penceresi ve ikinci bir arayüz açıyordu. Penceresiz çalışmalar (--run-*) etkilenmez.
+        // "Local\" adı oturuma özeldir: sunucuda başka bir kullanıcının oturumundaki arayüz engellenmez.
+        using var single = new Mutex(true, GuiMutex, out var first);
+        // Program kendini yeniden başlatıyorsa (ayar yedeği geri yüklendi) eski pencerenin kapanması beklenir.
+        if (!first && args.Length == 1 && args[0] == RestartArg)
+        {
+            try { first = single.WaitOne(TimeSpan.FromSeconds(30)); }
+            catch (AbandonedMutexException) { first = true; }
+        }
+        if (!first)
+        {
+            AllowSetForegroundWindow(-1);
+            if (EventWaitHandle.TryOpenExisting(GuiShowEvent, out var show)) using (show) show.Set();
+            return 0;
+        }
+        using var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, GuiShowEvent);
+        new Thread(() => { while (showEvent.WaitOne()) app.Dispatcher.BeginInvoke(BringToFront); }) { IsBackground = true, Name = "Tek pencere" }.Start();
+
         var login = new LoginWindow();
         if (login.ShowDialog() != true) return 0;
         MainWindow.ExitProcessOnClose = true;
@@ -126,6 +145,26 @@ internal static class Program
         app.MainWindow = main;
         app.ShutdownMode = ShutdownMode.OnMainWindowClose;
         return app.Run(main);
+    }
+
+    public const string RestartArg = "--restart";
+    private const string GuiMutex = @"Local\Backup360.Arayuz", GuiShowEvent = @"Local\Backup360.Arayuz.Goster";
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
+
+    /// <summary>Açık pencereyi (giriş, ana pencere ya da üstteki iletişim kutusu) öne getirir; simge durumundaysa açar.</summary>
+    private static void BringToFront()
+    {
+        var windows = Application.Current.Windows.OfType<Window>().ToList();
+        var window = windows.LastOrDefault(w => w.IsVisible) ?? Application.Current.MainWindow ?? windows.FirstOrDefault();
+        if (window == null) return;
+        if (!window.IsVisible) window.Show();
+        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+        window.Activate();
+        window.Topmost = true;
+        window.Topmost = false;
+        window.Focus();
     }
 
     /// <summary>Gruptaki işleri sırayla çalıştırır; biri hata verse de diğerleri devam eder.</summary>

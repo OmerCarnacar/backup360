@@ -650,9 +650,6 @@ public static class Cloud
         if (keep <= 0 && keepDays <= 0 && !onePerDay) return Task.FromResult(0);
         return UseAsync(target, async r =>
         {
-            var cutoff = keepDays > 0 ? DateTime.Now.AddDays(-keepDays) : DateTime.MinValue;
-            bool Old(string stamp) => DateTime.ParseExact(stamp, "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) < cutoff;
-            var pattern = new Regex($@"^(?:\d{{4}}-\d{{2}}-\d{{2}}/|\d{{2}}-\d{{2}}-\d{{4}}_\d{{2}}_\d{{2}}/)?(?<item>.+)_(?<stamp>\d{{8}}-\d{{6}})\.{Regex.Escape(extension)}$", RegexOptions.CultureInvariant);
             var all = await r.ListTreeAsync(folder, false, ct);
             // Elektrik kesilince ya da süreç zorla kapanınca yarım kalan kopyalar hiçbir yedeğe ait değildir ve diski doldurur.
             foreach (var half in all.Where(i => !i.IsDir && i.Path.EndsWith(Web.Partial, StringComparison.OrdinalIgnoreCase) && i.Modified < DateTime.UtcNow - PartialAge))
@@ -661,40 +658,61 @@ public static class Cloud
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
                 log?.Invoke($"  yarım kalmış kopya silindi: {target}:{Remote.Join(folder, half.Path)} ({half.Size / 1073741824.0:0.##} GB)");
             }
-            var old = all.Where(i => !i.IsDir)
-                .Select(i => (i.Path, Match: pattern.Match(i.Path)))
-                .Where(x => x.Match.Success)
-                .Select(x =>
-                {
-                    var (item, baseStamp) = Differential.Split(x.Match.Groups["item"].Value);
-                    return (x.Path, Item: item, Stamp: x.Match.Groups["stamp"].Value, Base: baseStamp);
-                })
-                // Aynı klasöre yazan başka türde SQL işlerinin (tam, fark, log) yedeklerine bu işin kuralı uygulanmaz.
-                .Where(x => itemSuffix == null || x.Item.EndsWith(itemSuffix, StringComparison.OrdinalIgnoreCase))
-                // Tam ve fark yedekleri aynı öğenin yedekleri sayılır.
-                .GroupBy(x => x.Item, StringComparer.OrdinalIgnoreCase)
-                .SelectMany(g =>
-                {
-                    var list = g.OrderByDescending(x => x.Stamp, StringComparer.Ordinal).ToList();
-                    // En yeni kopya hiçbir kuralla silinmez: değişmeyen klasörün tek yedeği korunur.
-                    // Aynı gün: daha yeni bir yedekle aynı tarihi taşıyan (yyyyMMdd) eski yedek.
-                    var drop = new HashSet<int>(Enumerable.Range(1, Math.Max(0, list.Count - 1))
-                        .Where(i => (keep > 0 && i >= keep) || Old(list[i].Stamp) || (onePerDay && list[i].Stamp[..8] == list[i - 1].Stamp[..8])));
-                    Differential.ProtectBases(list.Select(x => (x.Stamp, x.Base)).ToList(), drop);
-                    return drop.Select(i => list[i]);
-                })
-                .Select(x => x.Path)
-                .ToList();
+            var sizes = all.Where(i => !i.IsDir).GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Size, StringComparer.OrdinalIgnoreCase);
+            var old = Expired(sizes.Keys, extension, keep, keepDays, DateTime.Now, onePerDay, itemSuffix);
 
             foreach (var path in old)
             {
                 await r.DeleteAsync(Remote.Join(folder, path), false, ct);
                 Db.ForgetBackup(target, folder, path);
-                log?.Invoke($"  eski yedek silindi: {target}:{Remote.Join(folder, path)}");
+                log?.Invoke($"  eski yedek silindi: {target}:{Remote.Join(folder, path)} ({sizes[path] / 1073741824.0:0.##} GB)");
             }
             await PruneEmptyAsync(r, folder, old.Select(p => Remote.Split(p).Parent), ct);
             return old.Count;
         }, ct);
+    }
+
+    /// <summary>Bir yedek dosyasının adı: öğe, tarih damgası (yyyyMMdd-HHmmss) ve varsa fark yedeğinin dayandığı tam yedek.</summary>
+    public sealed record BackupName(string Path, string Item, string Stamp, string? Base)
+    {
+        public DateTime Time => DateTime.ParseExact(Stamp, "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// Saklama kuralının uygulandığı dosya: Backup360'ın ad kalıbına uyan, bu uzantıda ve (SQL Server işinde) işin
+    /// kendi türünde ("_FULL", "_DIFF", "_LOG") yedek. Uymayan dosyalara kural dokunmaz; null döner.
+    /// </summary>
+    public static BackupName? ParseBackup(string path, string extension, string? itemSuffix)
+    {
+        var m = Regex.Match(path, $@"^(?:\d{{4}}-\d{{2}}-\d{{2}}/|\d{{2}}-\d{{2}}-\d{{4}}_\d{{2}}_\d{{2}}/)?(?<item>.+)_(?<stamp>\d{{8}}-\d{{6}})\.{Regex.Escape(extension)}$", RegexOptions.CultureInvariant);
+        if (!m.Success) return null;
+        var (item, baseStamp) = Differential.Split(m.Groups["item"].Value);
+        // Aynı klasöre yazan başka türde SQL işlerinin (tam, fark, log) yedeklerine bu işin kuralı uygulanmaz.
+        if (itemSuffix != null && !item.EndsWith(itemSuffix, StringComparison.OrdinalIgnoreCase)) return null;
+        return new BackupName(path, item, m.Groups["stamp"].Value, baseStamp);
+    }
+
+    /// <summary>
+    /// Saklama kuralının sileceği yedekler. Silme ve iş penceresindeki saklama açıklaması aynı kararı kullanır.
+    /// Her öğenin en yeni kopyası hiçbir kuralla silinmez; kalan bir fark yedeğinin dayandığı tam yedek de silinmez.
+    /// </summary>
+    public static List<string> Expired(IEnumerable<string> paths, string extension, int keep, int keepDays, DateTime now, bool onePerDay = false, string? itemSuffix = null)
+    {
+        if (keep <= 0 && keepDays <= 0 && !onePerDay) return new();
+        var cutoff = keepDays > 0 ? now.AddDays(-keepDays) : DateTime.MinValue;
+        return paths.Select(p => ParseBackup(p, extension, itemSuffix)).OfType<BackupName>()
+            // Tam ve fark yedekleri aynı öğenin yedekleri sayılır.
+            .GroupBy(x => x.Item, StringComparer.OrdinalIgnoreCase)
+            .SelectMany(g =>
+            {
+                var list = g.OrderByDescending(x => x.Stamp, StringComparer.Ordinal).ToList();
+                // Aynı gün: daha yeni bir yedekle aynı tarihi taşıyan (yyyyMMdd) eski yedek.
+                var drop = new HashSet<int>(Enumerable.Range(1, Math.Max(0, list.Count - 1))
+                    .Where(i => (keep > 0 && i >= keep) || list[i].Time < cutoff || (onePerDay && list[i].Stamp[..8] == list[i - 1].Stamp[..8])));
+                Differential.ProtectBases(list.Select(x => (x.Stamp, x.Base)).ToList(), drop);
+                return drop.Select(i => list[i].Path);
+            })
+            .ToList();
     }
 
     /// <summary>Hedef bu bilgisayarın eriştiği bir klasörse (yerel disk, ağ sürücüsü) yolu; bulut ve sunucu hedeflerinde null.</summary>

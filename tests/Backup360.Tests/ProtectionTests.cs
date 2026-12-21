@@ -325,8 +325,29 @@ public class ProtectionTests
         var ag = Ag("HEALTHY", new() { Replica("SQL1", "PRIMARY"), Replica("SQL2", "SECONDARY") },
             new() { Database("SQL1", "ERP", "SYNCHRONIZED", t), Database("SQL2", "ERP", "SYNCHRONIZED", t.AddSeconds(-2)) });
         Assert.Empty(AgHealth.Evaluate(ag));
-        Assert.Equal(TimeSpan.FromSeconds(2), AgHealth.Lag(ag, ag.Databases[1]));
+        // Bekleyen günlük yoksa replika birincille aynı veriyi taşır.
+        Assert.Equal(TimeSpan.Zero, AgHealth.Lag(ag, ag.Databases[1]));
         Assert.Null(AgHealth.Lag(ag, ag.Databases[0]));
+        ag = ag with { Databases = new() { ag.Databases[0], ag.Databases[1] with { RedoQueueKb = 10 } } };
+        Assert.Equal(TimeSpan.FromSeconds(2), AgHealth.Lag(ag, ag.Databases[1]));
+    }
+
+    [Fact]
+    public void Idle_database_on_async_replica_is_not_reported_as_behind()
+    {
+        // Az kullanılan veritabanı: birincildeki son işlem zamanı log yedeğiyle ilerler, replikada eksik günlük yoktur.
+        var t = new DateTime(2026, 12, 21, 1, 0, 0);
+        var ag = Ag("HEALTHY", new() { Replica("SQL1", "PRIMARY"), Replica("SQL2", "SECONDARY", mode: "ASYNCHRONOUS_COMMIT", failover: "MANUAL") },
+            new() { Database("SQL1", "Arsiv", "SYNCHRONIZED", t), Database("SQL2", "Arsiv", "SYNCHRONIZING", t.AddMinutes(-15)) });
+        Assert.Empty(AgHealth.Evaluate(ag));
+
+        // Gerçekten geride kalan replikada uygulanmayı bekleyen günlük vardır; uyarı sürer.
+        ag = ag with { Databases = new() { ag.Databases[0], ag.Databases[1] with { RedoQueueKb = 512 } } };
+        Assert.Contains(AgHealth.Evaluate(ag), i => i.Message.Contains("15 dakika gerisinde", StringComparison.Ordinal));
+
+        // Veri akışı durdurulmuş replikada kuyruk ölçülmez, sıfır görünür; gecikme yine gösterilir.
+        ag = ag with { Databases = new() { ag.Databases[0], ag.Databases[1] with { RedoQueueKb = 0, SyncState = "NOT SYNCHRONIZING", Suspended = true } } };
+        Assert.Equal(TimeSpan.FromMinutes(15), AgHealth.Lag(ag, ag.Databases[1]));
     }
 
     [Fact]

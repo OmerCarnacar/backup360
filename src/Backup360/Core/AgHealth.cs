@@ -121,19 +121,24 @@ public static class AgHealth
             if (d.RedoQueueKb >= RedoQueueWarnKb)
                 Add(Problems.Warning, d.Group, subject, $"Uygulanmayı bekleyen günlük {Mb(d.RedoQueueKb)}: yük devretme ve bu replikadan alınan yedek gecikir.");
 
-            if (!isPrimary && d.LastCommit is { } mine
-                && s.Databases.FirstOrDefault(p => p.Group == d.Group && p.Database == d.Database && primaries.Contains((p.Group, p.Replica)))?.LastCommit is { } theirs
-                && theirs - mine > LagWarn)
-                Add(Problems.Warning, d.Group, subject, $"Replika birincilin {Minutes(theirs - mine)} gerisinde: bu replikadan alınan yedek o kadar eski veriyi içerir.");
+            if (!isPrimary && Lag(s, d) is { } lag && lag > LagWarn)
+                Add(Problems.Warning, d.Group, subject, $"Replika birincilin {Minutes(lag)} gerisinde: bu replikadan alınan yedek o kadar eski veriyi içerir.");
         }
         return issues;
     }
 
-    /// <summary>Birincildeki son işleme göre bu replikanın gecikmesi; birincilde ya da bilgi yoksa null.</summary>
+    /// <summary>
+    /// Birincildeki son işleme göre bu replikanın gecikmesi; birincilde ya da bilgi yoksa null. Gönderilmeyi ya da
+    /// uygulanmayı bekleyen günlük yoksa eşitlenmekte olan replika birincille aynı veriyi taşır: gecikme sıfırdır. Önceden yalnızca iki
+    /// son işlem zamanı karşılaştırılıyordu; az kullanılan veritabanında birincilin zamanı log yedeği gibi sistem
+    /// işlemleriyle ilerliyor, replikada eksik veri olmadığı halde "15 dakika geride" uyarısı çıkıyordu.
+    /// </summary>
     public static TimeSpan? Lag(AgSnapshot s, AgDatabaseState d)
     {
         var primary = s.Replicas.FirstOrDefault(r => r.Group == d.Group && r.Role == "PRIMARY")?.Replica;
         if (primary == null || primary == d.Replica || d.LastCommit is not { } mine) return null;
+        // Askıya alınmış ya da eşitlenmeyen replikada kuyruk ölçülmez (sıfır görünür); orada gecikme gerçektir.
+        if (!d.Suspended && d.SyncState is "SYNCHRONIZED" or "SYNCHRONIZING" && d.SendQueueKb <= 0 && d.RedoQueueKb <= 0) return TimeSpan.Zero;
         var theirs = s.Databases.FirstOrDefault(p => p.Group == d.Group && p.Database == d.Database && p.Replica == primary)?.LastCommit;
         return theirs is { } t ? (t > mine ? t - mine : TimeSpan.Zero) : null;
     }

@@ -91,7 +91,7 @@ public static class DiskSpace
         catch (Exception e) when (e is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException) { return null; }
     }
 
-    private static string Size(long bytes) => bytes >= 1L << 30
+    internal static string Size(long bytes) => bytes >= 1L << 30
         ? (bytes / (double)(1L << 30)).ToString("0.0", CultureInfo.GetCultureInfo("tr-TR")) + " GB"
         : (bytes / (double)(1L << 20)).ToString("0", CultureInfo.GetCultureInfo("tr-TR")) + " MB";
 

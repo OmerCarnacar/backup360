@@ -274,7 +274,7 @@ public partial class SettingsPage
         var password = window.Value;
         var previous = await Task.Run(() => ConfigBackup.Restore(d.FileName, password));
         await Ui.Info($"Ayarlar geri yüklendi. Önceki ayarlar şuraya kopyalandı:\n{previous}\n\nProgram yeniden başlatılıyor; giriş için ayar yedeğindeki kullanıcı adı ve parolayı kullanın.");
-        Process.Start(new ProcessStartInfo(AppPaths.ExePath) { UseShellExecute = false });
+        Process.Start(new ProcessStartInfo(AppPaths.ExePath, Program.RestartArg) { UseShellExecute = false });
         Application.Current.Shutdown();
     });
 
