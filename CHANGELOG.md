@@ -1,3 +1,9 @@
+## 2026.12.21.1002
+
+### Düzeltildi
+- Diskte süresi o gece dolacak yedek dururken "diskte yer yetersiz: eski yedekler silindikten sonra da bir sonraki yedeğe yer yok" hatası veriliyordu (ör. 81 GB boş, gecede 92 GB, 4 gün saklama). Yer yetmeyince iş yazarken en eski yedeği zaten siliyor; süresi o gün dolan yedek birkaç dakika erken gidiyor ve yeni yedek sığıyor. Tahmin artık bunu hesaba katıyor. Süresi dolmamış yedekler silinmeden yer açılamıyorsa yine uyarılır
+- Aynı nedenle "x gün sonra dolar" uyarısı bir gün erken veriliyordu ve önerilen saklama süresi gereğinden kısaydı
+
 ## 2026.12.21.0932
 
 ### Eklendi
