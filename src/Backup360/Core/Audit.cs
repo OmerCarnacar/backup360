@@ -128,6 +128,7 @@ public static class BackupAudit
             await Notifier.ReportAsync("Yedek denetimi", title, outcome.Status, outcome.Detail, started, outcome.Bytes, log.Write);
             // Bu denetimde yeniden görülmeyen eski denetim sorunları kapanır.
             log.Write($"Bitti: {outcome.Status}");
+            log.FinishResources();
             log.Write(RunLog.Summary(outcome.Status, outcome.Detail, outcome.Bytes, started));
         }
     }

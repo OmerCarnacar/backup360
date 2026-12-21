@@ -15,8 +15,14 @@ public static class BackupRunner
     /// <summary>Sıkıştırılmış, gönderim sırasında bekleyen arşiv.</summary>
     private sealed record Packed(Item Item, FormatDef Format, string Label, string File, ItemTracker Tracker);
 
-    private const int UploadWorkers = 2;
-    private const int QueueLimit = 3;
+    /// <summary>
+    /// Aynı anda gönderilen dosya ve sırada bekleyen sıkıştırılmış arşiv sayısı. Bulut ya da sunucu hedefi olan işte
+    /// 4 dosya birlikte gönderilir, sırada en çok 1 arşiv bekler; yalnızca yerel/ağ hedefli işte eskisi gibi 2 ve 3.
+    /// Önceden her işte 2 dosya gönderiliyordu: yavaş bağlantıda tek dosyanın akışı hattı dolduramıyordu. Diskteki
+    /// geçici dosya sayısı değişmez: gönderilen + bekleyen + sıkıştırılan en çok 6.
+    /// </summary>
+    public static (int Workers, int Queue) Parallelism(Job job) =>
+        job.Targets.Any(t => Cloud.LocalRoot(t) == null) ? (4, 1) : (2, 3);
 
     public static async Task<Outcome> RunAsync(long jobId, Action<string>? ui, CancellationToken ct)
     {
@@ -99,6 +105,7 @@ public static class BackupRunner
             await CloseRunAsync(() => Db.FinishRun(runId, outcome.Status, outcome.Detail, outcome.Bytes), log.Write);
             if (work != null) Paths.TryDeleteTree(work);
             await Notifier.ReportAsync("Yedekleme", job.Name, outcome.Status, outcome.Detail, started, outcome.Bytes, log.Write);
+            log.FinishResources();
             log.Write(RunLog.Summary(outcome.Status, outcome.Detail, outcome.Bytes, started));
         }
     }
@@ -184,7 +191,9 @@ public static class BackupRunner
             try
             {
                 Stage(log, "upload", pair.Source);
-                await Cloud.SyncAsync(pair, job.MirrorDelete, job.RemoteFolder, stamp, job.Excludes, log.Write, s => { sent = s.Bytes; ApplyStats(log, s); }, ct);
+                var choice = job.ItemsOff.Count + job.ItemOrder.Count == 0 ? null
+                    : new Cloud.SyncChoice(Cloud.SyncPrefix(job.Sources.Where(Directory.Exists).ToList(), pair.Source), job.ItemsOff, job.ItemOrder);
+                await Cloud.SyncAsync(pair, job.MirrorDelete, job.RemoteFolder, stamp, job.Excludes, log.Write, s => { sent = s.Bytes; ApplyStats(log, s); }, ct, choice);
                 total += sent;
             }
             catch (OperationCanceledException) { throw; }
@@ -317,8 +326,48 @@ public static class BackupRunner
     }
 
     /// <summary>Her alt klasör ayrı öğedir. Klasör köküne doğrudan konmuş dosyalar da atlanmaz, tek öğede toplanır.</summary>
+    /// <summary>Klasör içindekiler penceresindeki bir öğe: Name işteki adı (parmak izi ve seçim bununla tutulur), Label ekrandaki adı.</summary>
+    public sealed record ItemChoice(string Name, string Label, DateTime Changed);
+
+    /// <summary>Tarih bazlı işin kaynaklarındaki öğeler, yedekte kullanılan adlarıyla; okunamayan kaynak atlanır.</summary>
+    /// <summary>Tek tek yedeklenen dosyanın öğe adı; aynı adda alt klasör varsa karışmasın diye "_dosya" eklenir.</summary>
+    private static string FileItem(FileInfo f, IEnumerable<DirectoryInfo> folders) =>
+        Cloud.SafeName(f.Name) + (folders.Any(d => string.Equals(Cloud.SafeName(d.Name), Cloud.SafeName(f.Name), StringComparison.OrdinalIgnoreCase)) ? "_dosya" : "");
+
+    public static List<ItemChoice> ItemChoices(IReadOnlyList<string> sources, bool eachFile = false)
+    {
+        var result = new List<ItemChoice>();
+        foreach (var source in sources)
+        {
+            try
+            {
+                var root = new DirectoryInfo(source);
+                if (!root.Exists) continue;
+                var sourceName = Cloud.SafeName(Path.GetFileName(Path.TrimEndingDirectorySeparator(source)));
+                var (prefix, label) = sources.Count > 1 ? (sourceName + "__", sourceName + " / ") : ("", "");
+                var folders = root.EnumerateDirectories().Where(d => !d.Attributes.HasFlag(FileAttributes.System)).OrderBy(d => d.Name).ToList();
+                foreach (var dir in folders)
+                    result.Add(new ItemChoice(prefix + Cloud.SafeName(dir.Name), label + dir.Name, dir.LastWriteTime));
+                var loose = root.EnumerateFiles().Where(f => !f.Attributes.HasFlag(FileAttributes.System)).OrderBy(f => f.Name).ToList();
+                if (eachFile)
+                    foreach (var f in loose) result.Add(new ItemChoice(prefix + FileItem(f, folders), label + f.Name, f.LastWriteTime));
+                else if (loose.Count > 0) result.Add(new ItemChoice(prefix + "_KokDosyalar", label + "Klasörün kendi dosyaları", loose.Max(f => f.LastWriteTime)));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        return result;
+    }
+
+    /// <summary>Öğeleri işin öncelik sırasına dizer: sıradakiler önce, kalanlar kendi sıralarında sonra.</summary>
+    public static List<T> InOrder<T>(IEnumerable<T> items, Func<T, string> name, IReadOnlyList<string> order)
+    {
+        var rank = order.Select((n, i) => (n, i)).GroupBy(x => x.n, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().i, StringComparer.OrdinalIgnoreCase);
+        return items.Select((x, i) => (x, i)).OrderBy(p => rank.TryGetValue(name(p.x), out var r) ? r : int.MaxValue).ThenBy(p => p.i).Select(p => p.x).ToList();
+    }
+
     private static List<Item> BuildDatedItems(Job job, string runFolder, RunLog log, Action unreadable)
     {
+        var off = job.ItemsOff.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var today = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var excluded = Cloud.Excluder(job.Excludes);
         var items = new List<Item>();
@@ -354,14 +403,25 @@ public static class BackupRunner
                 if (count == 0) { log.Write($"  boş klasör atlandı: {dir.Name}"); continue; }
                 Add(prefix + Cloud.SafeName(dir.Name), parent + Cloud.SafeName(dir.Name), new List<string> { dir.FullName }, last, print, $"{count}|{size}|{last.Ticks}");
             }
-            if (loose.Count > 0)
+            if (job.EachFile)
+                // Her dosya ayrı öğe: seçilip sıralanabilir, değişmeyen dosya atlanır.
+                foreach (var f in loose.OrderBy(f => f.Name))
+                    Add(prefix + FileItem(f, folders), parent + FileItem(f, folders), new List<string> { f.FullName }, f.LastWriteTime,
+                        Fingerprint(new[] { (f.Name, f.Length, f.LastWriteTimeUtc) }), "");
+            else if (loose.Count > 0)
                 Add(prefix + "_KokDosyalar", parent + "_KokDosyalar", loose.Select(f => f.FullName).ToList(), loose.Max(f => f.LastWriteTime), Fingerprint(loose.Select(f => (f.Name, f.Length, f.LastWriteTimeUtc))),
                     $"{loose.Count}|{loose.Sum(f => f.Length)}|{loose.Max(f => f.LastWriteTime).Ticks}");
         }
-        return items;
+        // Öncelik sırası: yukarı taşınan öğe önce sıkıştırılır ve gönderilir.
+        return InOrder(items, i => i.Name, job.ItemOrder);
 
         void Add(string name, string remotePath, List<string> paths, DateTime last, string fingerprint, string legacy)
         {
+            if (off.Contains(name))
+            {
+                log.Write($"  seçilmedi, atlandı: {name}");
+                return;
+            }
             if (job.DaysFilter > 0 && last < DateTime.Now.AddDays(-job.DaysFilter))
             {
                 log.Write($"  son {job.DaysFilter} günde değişmedi, atlandı: {name}");
@@ -516,7 +576,7 @@ public static class BackupRunner
         public List<string> Errors { get; } = new();
         /// <summary>Doluysa arşivler gönderimden sonra da burada kalır.</summary>
         public string? LocalFolder { get; init; }
-        public Channel<Packed> Queue { get; } = Channel.CreateBounded<Packed>(new BoundedChannelOptions(QueueLimit) { SingleWriter = true });
+        public Channel<Packed> Queue { get; } = Channel.CreateBounded<Packed>(new BoundedChannelOptions(Parallelism(job).Queue) { SingleWriter = true });
         public SemaphoreSlim Retention { get; } = new(1, 1);
         public SendBoard Board { get; } = new(log);
 
@@ -702,7 +762,7 @@ public static class BackupRunner
     {
         if (run.LocalFolder != null) run.Log.Write($"Yerel yedek klasörü: {run.LocalFolder}");
         await ExpireBeforeRunAsync(run, ct);
-        var workers = Enumerable.Range(0, UploadWorkers).Select(_ => Task.Run(async () =>
+        var workers = Enumerable.Range(0, Parallelism(run.Job).Workers).Select(_ => Task.Run(async () =>
         {
             try { await SendWorkerAsync(run, ct); }
             catch (Exception e)

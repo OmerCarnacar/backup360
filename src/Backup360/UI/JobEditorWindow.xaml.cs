@@ -40,6 +40,8 @@ public partial class JobEditorWindow
         foreach (var s in job.Sources) Sources.Items.Add(s);
         SkipRebuildableText.Text = $"Yeniden üretilebilen klasörleri atla ({string.Join(", ", ExcludePreset.Rebuildable)}). Bunlar kurulum ve derlemeyle geri gelir; yedeği büyütür ve çok yavaşlatır.";
         Excludes.Text = string.Join(";", job.Excludes);
+        (_itemsOff, _itemOrder, _eachFile) = (job.ItemsOff.ToList(), job.ItemOrder.ToList(), job.EachFile);
+        ShowPicked();
 
         foreach (var f in _available)
             Formats.Children.Add(new CheckBox { Content = f.Label, Tag = f.Key, IsChecked = job.Formats.Contains(f.Key), Margin = new Thickness(0, 2, 8, 2) });
@@ -293,6 +295,38 @@ public partial class JobEditorWindow
         foreach (var s in Sources.SelectedItems.Cast<object>().ToList()) Sources.Items.Remove(s);
     }
 
+    private void SourceUp_Click(object sender, RoutedEventArgs e) => MoveSource(-1);
+    private void SourceDown_Click(object sender, RoutedEventArgs e) => MoveSource(1);
+
+    /// <summary>Kaynaklar listedeki sırayla yedeklenir.</summary>
+    private void MoveSource(int step)
+    {
+        var i = Sources.SelectedIndex;
+        if (i < 0 || i + step < 0 || i + step >= Sources.Items.Count) return;
+        var item = Sources.Items[i];
+        Sources.Items.RemoveAt(i);
+        Sources.Items.Insert(i + step, item);
+        Sources.SelectedIndex = i + step;
+    }
+
+    private List<string> _itemsOff = new(), _itemOrder = new();
+    private bool _eachFile;
+
+    private void PickItems_Click(object sender, RoutedEventArgs e)
+    {
+        var window = new ItemPickerWindow(Sources.Items.Cast<string>().ToList(), _itemsOff, _itemOrder, _eachFile) { Owner = this };
+        if (window.ShowDialog() != true) return;
+        (_itemsOff, _itemOrder, _eachFile) = (window.ItemsOff, window.ItemOrder, window.EachFile);
+        ShowPicked();
+    }
+
+    private void ShowPicked() => PickedText.Text = string.Join(" ", new[]
+    {
+        _itemsOff.Count > 0 ? $"{_itemsOff.Count} öğe yedeklenmeyecek." : "",
+        _itemOrder.Count > 0 ? "Öğeler seçtiğiniz sırayla yedeklenir." : "",
+        _eachFile ? "Klasörün kendi dosyaları tek tek yedeklenir." : "",
+    }.Where(t => t.Length > 0));
+
     private void ApplyDb(Job j)
     {
         j.DbEngine = Engine;
@@ -367,6 +401,7 @@ public partial class JobEditorWindow
             _job.OnlyChanged = each ? EachOnlyChanged.IsChecked == true : OnlyChanged.IsChecked == true;
             _job.Sources = Sources.Items.Cast<string>().ToList();
             _job.Excludes = Excludes.Text.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+            (_job.ItemsOff, _job.ItemOrder, _job.EachFile) = (_itemsOff, _itemOrder, _eachFile);
             _job.Formats = Formats.Children.OfType<CheckBox>().Where(c => c.IsChecked == true).Select(c => (string)c.Tag).ToList();
             _job.Level = (int)Level.Value;
             _job.LowImpact = LowImpact.IsChecked == true;

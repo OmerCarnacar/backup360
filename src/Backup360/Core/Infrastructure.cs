@@ -477,7 +477,11 @@ public sealed class RunLog : IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
-    public void Dispose()
+    /// <summary>
+    /// Kaynak kullanımı ölçümünü bitirip satırını yazar. Çalışma özetinden önce çağrılır: önceden bu satır günlük
+    /// kapanırken, özetten sonra yazılıyordu ve özet çalışmanın son satırı olmuyordu. İkinci çağrı bir şey yapmaz.
+    /// </summary>
+    public void FinishResources()
     {
         if (_monitor is { } monitor)
         {
@@ -490,6 +494,11 @@ public sealed class RunLog : IDisposable
                 if (_runId > 0) ResourceMonitor.Save(_runId, samples);
             }
         }
+    }
+
+    public void Dispose()
+    {
+        FinishResources();
         lock (_gate)
         {
             _writer?.Dispose();

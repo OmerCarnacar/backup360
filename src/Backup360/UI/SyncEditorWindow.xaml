@@ -27,8 +27,16 @@
                 <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                     <ui:Button Content="Klasör ekle" Icon="{ui:SymbolIcon FolderAdd24}" Margin="0,0,8,0" Click="AddFolders_Click" />
                     <ui:Button Content="Ağ yolu ekle" Icon="{ui:SymbolIcon Server24}" Margin="0,0,8,0" Click="AddNetwork_Click" />
+                    <ui:Button Content="Dosya ekle" Icon="{ui:SymbolIcon DocumentAdd24}" Margin="0,0,8,0" Click="AddFiles_Click" />
                     <ui:Button Content="Kaldır" Icon="{ui:SymbolIcon Delete24}" Click="Remove_Click" />
                 </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <ui:Button Content="Yukarı" Icon="{ui:SymbolIcon ArrowUp24}" Margin="0,0,8,0" Click="SourceUp_Click" ToolTip="Seçili kaynak önce gönderilir" />
+                    <ui:Button Content="Aşağı" Icon="{ui:SymbolIcon ArrowDown24}" Margin="0,0,8,0" Click="SourceDown_Click" />
+                    <ui:Button Content="Klasör içindekiler…" Icon="{ui:SymbolIcon TextBulletListLtr24}" Click="PickItems_Click"
+                               ToolTip="Klasördeki dosyaları görün, gönderilecekleri işaretleyin ve sırasını değiştirin" />
+                </StackPanel>
+                <TextBlock x:Name="PickedText" Style="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0" />
 
                 <TextBlock Text="Hedef" Style="{StaticResource Section}" />
                 <TextBlock Text="Başka klasör, NAS veya farklı PC için Hedefler sayfasından tanım yapın." Style="{StaticResource Muted}" />

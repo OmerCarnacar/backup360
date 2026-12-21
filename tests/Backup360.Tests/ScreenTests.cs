@@ -393,6 +393,15 @@ public class ScreenTests
         Shot(new TargetEditorWindow(), "hedef.png");
         Shot(new ScanWindow(start: false), "tarama.png", null, 400);
         Shot(new RuleEditorWindow(new MoveRule()), "kural.png");
+        var projects = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "b360-icindekiler")).FullName;
+        foreach (var n in new[] { "ERP", "Muhasebe", "Satis", "Stok", "Web" }) Directory.CreateDirectory(Path.Combine(projects, n));
+        File.WriteAllText(Path.Combine(projects, "notlar.txt"), "x");
+        Shot(new ItemPickerWindow(new[] { projects }, new[] { "Web" }, new[] { "notlar.txt", "Muhasebe", "ERP" }, eachFile: true), "is-icindekiler.png", null, 600);
+        Directory.Delete(projects, true);
+        var day = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "b360-esitleme", "2026-12-21")).FullName;
+        foreach (var n in new[] { "ERP_FULL", "Muhasebe_FULL", "Satis_FULL", "Stok_FULL" }) File.WriteAllText(Path.Combine(day, n + "_20261221-010000.7z"), n);
+        Shot(ItemPickerWindow.ForSync(new[] { day }, new[] { "Stok_FULL.7z" }, new[] { "Satis_FULL.7z" }), "esitleme-icindekiler.png", null, 600);
+        Directory.Delete(Path.GetDirectoryName(day)!, true);
         Shot(new PromptWindow("Klasör oluştur", "Klasör yolu:", "Backup360"), "prompt.png", null, 400);
         File.Delete(Path.Combine(ImgDir(), "prompt.png"));
     }

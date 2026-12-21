@@ -440,13 +440,30 @@ public static class Cloud
     /// Yalnızca yeni ve değişmiş dosyaları gönderir. <paramref name="backupDir"/> verilmişse üzerine
     /// yazılacak ve kaynaktan kalkmış dosyalar silinmez, oraya taşınır.
     /// </summary>
+    /// <summary>
+    /// Eşitlemede seçim ve sıranın tutulduğu ad: tarih damgası ("_20261221-010000") ve tarih klasörü ("2026-12-21/")
+    /// çıkarılır. Günlük yedeğin adı her gün değişir; seçim ve sıra ertesi günün dosyası için de geçerli kalır.
+    /// </summary>
+    public static string OrderKey(string rel)
+    {
+        var key = Regex.Replace(rel.Replace('\\', '/'), @"_\d{8}-\d{6}(?=\.[^./]+$)", "", RegexOptions.CultureInvariant);
+        return Regex.Replace(key, @"(^|/)\d{4}-\d{2}-\d{2}(?=/)", "$1", RegexOptions.CultureInvariant).Replace("//", "/").TrimStart('/');
+    }
+
     private static async Task<long> CopyAsync(ISource source, Remote remote, string dest, bool delete, string? backupDir, IEnumerable<string> excludes,
-        Action<string>? log, Action<TransferStats>? stats, CancellationToken ct)
+        Action<string>? log, Action<TransferStats>? stats, CancellationToken ct, SyncChoice? choice = null)
     {
         var excluded = Excluder(excludes);
         var files = (await source.FilesAsync(ct)).Where(f => source.Single || !excluded(f.Rel)).ToList();
         var existing = await RemoteFilesAsync(remote, dest, source, files, ct);
         var plan = files.Where(f => !existing.TryGetValue(f.Rel, out var there) || !Same(f, there, false, remote.KeepsModTime)).ToList();
+        if (choice != null && !source.Single)
+        {
+            // Seçilmeyen dosya gönderilmez; hedefteki eski kopyası da silinmez. Sıradaki dosya önce gönderilir.
+            var off = choice.Off.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in plan.Where(f => off.Contains(choice.Prefix + OrderKey(f.Rel)))) log?.Invoke($"  seçilmedi, atlandı: {f.Rel}");
+            plan = BackupRunner.InOrder(plan.Where(f => !off.Contains(choice.Prefix + OrderKey(f.Rel))), f => choice.Prefix + OrderKey(f.Rel), choice.Order);
+        }
         var meter = new Meter(stats) { Total = plan.Sum(f => f.Size), FilesTotal = plan.Count };
         var errors = new ConcurrentQueue<string>();
         var queue = new ConcurrentQueue<SourceFile>(plan);
@@ -562,11 +579,43 @@ public static class Cloud
 
     /// <summary>Tek eşleşmeyi eşitler; yalnızca farklı dosyalar aktarılır. Kaynak yerel klasör veya başka bir hedef olabilir.</summary>
     public static Task SyncAsync(SyncPair pair, bool delete, string backupRoot, string stamp, IEnumerable<string> excludes,
-        Action<string>? log, Action<TransferStats>? stats, CancellationToken ct) => UseAsync(pair.Target, async r =>
+        Action<string>? log, Action<TransferStats>? stats, CancellationToken ct, SyncChoice? choice = null) => UseAsync(pair.Target, async r =>
     {
         await using var src = OpenSource(pair.Source);
-        return await CopyAsync(src, r, pair.Folder, delete, delete ? Remote.Join(backupRoot, $"_silinenler/{stamp}") : null, excludes, log, stats, ct);
+        return await CopyAsync(src, r, pair.Folder, delete, delete ? Remote.Join(backupRoot, $"_silinenler/{stamp}") : null, excludes, log, stats, ct, choice);
     }, ct);
+
+    /// <summary>Eşitlemede seçilmeyen dosyalar ve öncelik sırası (<see cref="OrderKey"/> adlarıyla). Prefix: birden çok kaynakta kaynağın adı.</summary>
+    public sealed record SyncChoice(string Prefix, IReadOnlyList<string> Off, IReadOnlyList<string> Order);
+
+    /// <summary>Eşitleme kaynaklarındaki dosyalar, klasör içindekiler penceresi için; aynı ada (tarihsiz) düşenler tek satırdır.</summary>
+    public static List<BackupRunner.ItemChoice> SyncChoices(IReadOnlyList<string> sources)
+    {
+        var result = new List<BackupRunner.ItemChoice>();
+        var folders = sources.Where(Directory.Exists).ToList();
+        foreach (var source in folders)
+        {
+            var prefix = SyncPrefix(folders, source);
+            try
+            {
+                var root = new DirectoryInfo(source);
+                foreach (var f in root.EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).OrderByDescending(f => f.LastWriteTime))
+                {
+                    var rel = Path.GetRelativePath(source, f.FullName).Replace('\\', '/');
+                    var key = prefix + OrderKey(rel);
+                    if (result.Any(c => string.Equals(c.Name, key, StringComparison.OrdinalIgnoreCase))) continue;
+                    result.Add(new BackupRunner.ItemChoice(key, prefix + rel, f.LastWriteTime));
+                    if (result.Count >= 5000) return result;
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        return result.OrderBy(c => c.Label, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>Birden çok klasör kaynağı varsa seçim adının başına kaynağın adı gelir; tek klasörde boştur.</summary>
+    public static string SyncPrefix(IReadOnlyList<string> folders, string source) =>
+        folders.Count > 1 ? OrderKey(Path.GetFileName(Path.TrimEndingDirectorySeparator(source)) + "/") : "";
 
     /// <summary>Aktarmadan iki tarafı karşılaştırır.</summary>
     public static Task<List<DiffEntry>> CompareAsync(SyncPair pair, IEnumerable<string> excludes, bool sizeOnly, CancellationToken ct) => UseAsync(pair.Target, async r =>

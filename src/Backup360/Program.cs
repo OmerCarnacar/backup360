@@ -100,6 +100,7 @@ internal static class Program
         if (args.Length == 2 && args[0] == "--run-audit") return RunAudit(args[1] == "deep");
         if (args.Length == 1 && args[0] == "--run-guard") return RunGuard();
         if (args.Length == 2 && args[0] == "--run-preflight") return RunPreflight(args[1] == "daily");
+        if (args.Length == 1 && args[0] == "--run-expire") return RunExpire();
 
         var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.InitializeComponent();
@@ -294,6 +295,26 @@ internal static class Program
             using var log = new RunLog("Zamanlama", null);
             log.Write("HATA: Ön kontrol başlatılamadı: " + RunLog.Describe(e));
         }
+    }
+
+    /// <summary>Süresi geçen yedekleri siler (5 dakikada bir). Günlüğe yalnızca bir şey silindiğinde ya da silinemediğinde yazılır.</summary>
+    private static int RunExpire()
+    {
+        using var gate = RunGate.TryEnter("expiry");
+        if (gate == null) return 0;   // önceki tur sürüyor (yavaş ağ klasörü)
+        var lines = new List<string>();
+        try
+        {
+            Expiry.RunAsync(Db.Jobs(), Expiry.Running(), lines.Add, CancellationToken.None).GetAwaiter().GetResult();
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            lines.Add("HATA: Süresi geçen yedekler silinemedi: " + RunLog.Describe(e));
+        }
+        if (lines.Count > 0)
+            using (var log = new RunLog("Saklama", null))
+                foreach (var line in lines) log.Write(line);
+        return 0;
     }
 
     private static int RunPreflight(bool daily)

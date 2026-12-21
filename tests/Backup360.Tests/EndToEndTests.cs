@@ -264,6 +264,81 @@ public class BackupTests
     }
 
     [Fact]
+    public async Task Chosen_items_are_backed_up_in_the_chosen_order()
+    {
+        using var s = new Sandbox();
+        var root = Directory.CreateDirectory(Path.Combine(s.Root, "Projeler")).FullName;
+        foreach (var n in new[] { "A", "B", "C", "D" })
+        {
+            Directory.CreateDirectory(Path.Combine(root, n));
+            File.WriteAllText(Path.Combine(root, n, "kod.txt"), n);
+        }
+        File.WriteAllText(Path.Combine(root, "not.txt"), "kok");
+        var choices = BackupRunner.ItemChoices(new[] { root });
+        Assert.Equal(new[] { "A", "B", "C", "D", "_KokDosyalar" }, choices.Select(c => c.Name));
+        Assert.Equal("Klasörün kendi dosyaları", choices[^1].Label);
+
+        // B seçilmedi; D ve C yukarı taşındı. Sonradan eklenen E listede yok: yine yedeklenir, sona gelir.
+        Directory.CreateDirectory(Path.Combine(root, "E"));
+        File.WriteAllText(Path.Combine(root, "E", "kod.txt"), "E");
+        var job = Job("Sirali", "dated", root);
+        job.ItemsOff = new() { "B" };
+        job.ItemOrder = new() { "D", "C", "A", "B", "_KokDosyalar" };
+        Db.Save(job);
+        Assert.Equal("success", (await BackupRunner.RunAsync(job.Id, null, default)).Status);
+        var files = Files(s.Cloud1);
+        Assert.Equal(5, files.Length);
+        Assert.DoesNotContain(files, f => f.Contains("/B_"));
+        Assert.Contains(files, f => f.Contains("/E_"));
+
+        var text = RunSteps.ReadText(Db.LastRun("job", job.Id)!.Id);
+        int At(string name) => text.IndexOf($"[{name}.7z] sıkıştırılıyor", StringComparison.Ordinal);
+        Assert.Contains("seçilmedi, atlandı: B", text);
+        Assert.True(At("D") >= 0 && At("D") < At("C") && At("C") < At("A") && At("A") < At("_KokDosyalar") && At("_KokDosyalar") < At("E"), text);
+
+        // Ayarlarda kalan eski seçim, sonradan eklenmiş alanları olmayan işi bozmaz.
+        Assert.Empty(new Job().ItemsOff);
+        Assert.Equal(new[] { "x", "c", "a", "b" }, BackupRunner.InOrder(new[] { "a", "b", "c", "x" }, n => n, new[] { "X", "c" }));
+    }
+
+    [Fact]
+    public async Task Files_in_the_folder_can_be_backed_up_one_by_one_in_the_chosen_order()
+    {
+        using var s = new Sandbox();
+        var root = Directory.CreateDirectory(Path.Combine(s.Root, "Gonderilecek")).FullName;
+        foreach (var n in new[] { "a.txt", "b.txt", "c.txt" }) File.WriteAllText(Path.Combine(root, n), n);
+        Directory.CreateDirectory(Path.Combine(root, "A"));
+        File.WriteAllText(Path.Combine(root, "A", "kod.txt"), "A");
+        Directory.CreateDirectory(Path.Combine(root, "c.txt_klasor"));
+
+        Assert.Equal(new[] { "A", "c.txt_klasor", "_KokDosyalar" }, BackupRunner.ItemChoices(new[] { root }).Select(c => c.Name));
+        Assert.Equal(new[] { "A", "c.txt_klasor", "a.txt", "b.txt", "c.txt" }, BackupRunner.ItemChoices(new[] { root }, true).Select(c => c.Name));
+
+        var job = Job("TekTek", "dated", root);
+        job.EachFile = true;
+        job.ItemsOff = new() { "b.txt" };
+        job.ItemOrder = new() { "c.txt", "A", "a.txt" };
+        Db.Save(job);
+        Assert.Equal("success", (await BackupRunner.RunAsync(job.Id, null, default)).Status);
+        var files = Files(s.Cloud1);
+        Assert.Equal(3, files.Length);   // boş klasör atlanır, b.txt seçilmedi
+        Assert.DoesNotContain(files, f => f.Contains("/b.txt_") || f.Contains("_KokDosyalar"));
+        var text = RunSteps.ReadText(Db.LastRun("job", job.Id)!.Id);
+        int At(string name) => text.IndexOf($"[{name}.7z] sıkıştırılıyor", StringComparison.Ordinal);
+        Assert.True(At("c.txt") >= 0 && At("c.txt") < At("A") && At("A") < At("a.txt"), text);
+
+        // Değişmeyen dosya atlanır; yalnızca değişen dosya yeniden yedeklenir.
+        await Task.Delay(1100);
+        Assert.Equal("Değişiklik yok", (await BackupRunner.RunAsync(job.Id, null, default)).Detail);
+        File.AppendAllText(Path.Combine(root, "a.txt"), "degisti");
+        Assert.Equal("success", (await BackupRunner.RunAsync(job.Id, null, default)).Status);
+        Assert.Equal(2, Files(s.Cloud1).Count(f => f.Contains("/a.txt_")));
+        Assert.Single(Files(s.Cloud1), f => f.Contains("/c.txt_"));
+        // Saklama kuralı dosya adlı yedekleri de tanır.
+        Assert.NotNull(Cloud.ParseBackup(Files(s.Cloud1).First(f => f.Contains("/a.txt_")).Split('/').Last(), "7z", null));
+    }
+
+    [Fact]
     public void Fingerprint_ignores_listing_order_but_not_names()
     {
         var t = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);

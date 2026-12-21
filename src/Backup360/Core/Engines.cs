@@ -437,8 +437,16 @@ public static class TaskPlanner
         await ApplyAsync(GuardTask, "--run-guard", new Schedule { Type = "minutes", Interval = Math.Max(1, minutes) });
     }
 
+    /// <summary>Süresi geçen yedekleri 5 dakikada bir silen görev (<see cref="Expiry"/>).</summary>
+    public static Task ApplyExpiryAsync() => ApplyAsync(Expiry.Task, "--run-expire", new Schedule { Type = "minutes", Interval = Expiry.Minutes });
+
     public static async Task EnsureGuardAsync()
     {
+        if (Db.GetSetting("expiry_task") == null)
+        {
+            await ApplyExpiryAsync();
+            Db.SetSetting("expiry_task", "1");
+        }
         if (Db.GetSetting("guard_minutes") == null) await SaveGuardAsync(true, 15);
         else if (Db.GetSetting("guard_always") == null) await SaveGuardAsync(RansomGuard.Enabled, GuardMinutes);   // eski sürümde koruma kapalıyken görev de dururdu
         Db.SetSetting("guard_always", "1");
@@ -545,6 +553,7 @@ public static class TaskPlanner
         if (string.Equals(Db.GetSetting("exe_path"), AppPaths.ExePath, StringComparison.OrdinalIgnoreCase)) return;
         await ReapplyAllAsync();
         if (Db.GetSetting("guard_minutes") != null) await SaveGuardAsync(RansomGuard.Enabled, GuardMinutes);
+        if (Db.GetSetting("expiry_task") != null) await ApplyExpiryAsync();
         Db.SetSetting("exe_path", AppPaths.ExePath);
     }
 

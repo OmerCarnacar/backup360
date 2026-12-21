@@ -91,4 +91,56 @@ public class RetentionViewTests
         Assert.Equal(new[] { "A_FULL_20261210-010000.7z" }, Cloud.Expired(paths, "7z", 0, 4, now, false, "_FULL"));
         Assert.Empty(Cloud.Expired(paths, "7z", 0, 0, now, false, "_FULL"));
     }
+
+    [Fact]
+    public async Task Expired_backups_are_deleted_between_runs_without_touching_running_or_unrelated_jobs()
+    {
+        using var s = new Sandbox();
+        var now = DateTime.Now;
+        var full = SqlJob("Gece", "full");
+        var log = SqlJob("GeceLog", "log");
+        log.FolderName = full.Name;   // tam ve log yedekleri aynı klasörde
+        var busy = SqlJob("Calisan", "full");
+        var mirror = new Job { Name = "Ayna", Mode = "mirror", Keep = 7, KeepDays = 1, Targets = new() { "gdrive" } };
+        var cloud = SqlJob("Bulut", "full");
+        cloud.Targets = new() { "YokBoyleHedef" };
+        foreach (var j in new[] { full, log, busy, mirror, cloud }) Db.Save(j);
+        string Dir(Job j) => Path.Combine(s.Cloud1, Cloud.JobFolder(j).Replace('/', Path.DirectorySeparatorChar));
+        string Old(int days) => Stamp(now.AddDays(-days));
+
+        Put(Dir(full), $"Muhasebe_FULL_{Old(6)}.7z", 1);
+        Put(Dir(full), $"Muhasebe_FULL_{Old(1)}.7z", 1);
+        Put(Dir(full), $"Satis_FULL_{Old(9)}.7z", 1);          // Satis'in tek yedeği: en yeni kopya silinmez
+        Put(Dir(full), $"Muhasebe_LOG_{Old(1)}.7z", 1);        // log işinin, saklama süresi içinde
+        Put(Dir(full), $"Muhasebe_LOG_{Old(5)}.7z", 1);        // log işinin, süresi geçmiş
+        Put(Dir(full), $"Muhasebe_LOG_{Old(0)}.7z", 1);
+        Put(Dir(busy), $"Muhasebe_FULL_{Old(6)}.7z", 1);
+        Put(Dir(busy), $"Muhasebe_FULL_{Old(1)}.7z", 1);
+        Put(Dir(mirror), $"rapor_{Old(30)}.7z", 1);           // aynalanan kullanıcı dosyası: ad kalıba uysa da silinmez
+        Put(Dir(mirror), $"rapor_{Old(1)}.7z", 1);
+        Assert.False(Expiry.Applies(mirror));
+
+        var lines = new List<string>();
+        var deleted = await Expiry.RunAsync(Db.Jobs(), new HashSet<long> { busy.Id }, lines.Add, default);
+        Assert.Equal(2, deleted);
+        Assert.Equal(new[] { $"Muhasebe_FULL_{Old(1)}.7z", $"Muhasebe_LOG_{Old(0)}.7z", $"Muhasebe_LOG_{Old(1)}.7z", $"Satis_FULL_{Old(9)}.7z" }.OrderBy(n => n, StringComparer.Ordinal),
+            Directory.GetFiles(Dir(full)).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal));
+        Assert.Equal(2, Directory.GetFiles(Dir(busy)).Length);
+        Assert.Equal(2, Directory.GetFiles(Dir(mirror)).Length);
+        Assert.Contains(lines, l => l.Contains("Gece: süresi geçen 1 yedek silindi", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.Contains("GeceLog: süresi geçen 1 yedek silindi", StringComparison.Ordinal));
+
+        // Bir sonraki tur: silinecek bir şey kalmadı, günlüğe satır yazılmaz.
+        lines.Clear();
+        Assert.Equal(0, await Expiry.RunAsync(Db.Jobs(), new HashSet<long> { busy.Id }, lines.Add, default));
+        Assert.Empty(lines);
+
+        // Ulaşılamayan disk turu durdurmaz, yalnızca not düşer.
+        var gone = SqlJob("Cikarildi", "full");
+        gone.Targets = new() { @"Q:\Yok\Yedek" };
+        // Çalışan iş bitti: onun süresi geçmiş yedeği de silinir.
+        Assert.Equal(1, await Expiry.RunAsync(new[] { gone, busy }, new HashSet<long>(), lines.Add, default));
+        Assert.Contains(lines, l => l.Contains("Cikarildi", StringComparison.Ordinal) && l.Contains("silinemedi", StringComparison.Ordinal));
+        Assert.Single(Directory.GetFiles(Dir(busy)));
+    }
 }

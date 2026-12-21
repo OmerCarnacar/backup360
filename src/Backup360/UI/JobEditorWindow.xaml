@@ -66,8 +66,13 @@
                         <ui:Button Content="Dosya ekle" Icon="{ui:SymbolIcon DocumentAdd24}" Margin="0,0,8,0" Click="AddFiles_Click" />
                         <ui:Button Content="Klasör ekle" Icon="{ui:SymbolIcon FolderAdd24}" Margin="0,0,8,0" Click="AddFolders_Click" />
                         <ui:Button Content="Ağ yolu ekle" Icon="{ui:SymbolIcon Server24}" Margin="0,0,8,0" Click="AddNetwork_Click" />
-                        <ui:Button Content="Kaldır" Icon="{ui:SymbolIcon Delete24}" Click="RemoveSource_Click" />
+                        <ui:Button Content="Kaldır" Icon="{ui:SymbolIcon Delete24}" Margin="0,0,8,0" Click="RemoveSource_Click" />
+                        <ui:Button Content="Yukarı" Icon="{ui:SymbolIcon ArrowUp24}" Margin="0,0,8,0" Click="SourceUp_Click" ToolTip="Seçili kaynak önce yedeklenir" />
+                        <ui:Button Content="Aşağı" Icon="{ui:SymbolIcon ArrowDown24}" Margin="0,0,8,0" Click="SourceDown_Click" />
+                        <ui:Button x:Name="PickItems" Content="Klasör içindekiler…" Icon="{ui:SymbolIcon TextBulletListLtr24}" Click="PickItems_Click"
+                                   ToolTip="Klasör klasör yedeklemede hangi alt klasörlerin yedekleneceğini ve sırasını seçin" />
                     </WrapPanel>
+                    <TextBlock x:Name="PickedText" Style="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0" />
                     <TextBlock Text="Hariç tutulacaklar (noktalı virgülle, örn: *.tmp;node_modules)" Style="{StaticResource FieldLabel}" />
                     <ui:TextBox x:Name="Excludes" TextChanged="Excludes_Changed" />
                     <CheckBox x:Name="SkipRebuildable" Margin="0,10,0,0" Click="SkipRebuildable_Click">

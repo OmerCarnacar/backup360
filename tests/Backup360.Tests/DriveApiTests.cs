@@ -45,6 +45,9 @@ internal sealed class FakeGoogle : IDisposable
     /// <summary>Bu kadar parça alındıktan sonra bağlantı kesilmiş gibi davranır.</summary>
     public int OutageAfterChunks = int.MaxValue;
     public bool Outage;
+    /// <summary>Parça başına yapay gecikme (yavaş hat) ve aynı anda süren en çok parça gönderimi.</summary>
+    public int ChunkDelayMs, MaxActive;
+    private int _active;
     public List<Dictionary<string, string>> TokenForms { get; } = new();
     public string? LastAuthQuery { get; private set; }
 
@@ -242,6 +245,13 @@ internal sealed class FakeGoogle : IDisposable
         Session session;
         lock (_nodes) session = _sessions[id];
         var body = await BodyAsync(c);
+        if (ChunkDelayMs > 0)
+        {
+            var now = Interlocked.Increment(ref _active);
+            lock (ChunkStarts) MaxActive = Math.Max(MaxActive, now);
+            await Task.Delay(ChunkDelayMs);
+            Interlocked.Decrement(ref _active);
+        }
         if (Outage) { Reply(c, 503); return; }
         var range = c.Request.Headers["Content-Range"] ?? "";
         if (!range.StartsWith("bytes */"))
@@ -378,13 +388,13 @@ public class DriveApiTests
         using var google = new FakeGoogle();
         await ConnectAsync();
         var file = Path.Combine(s.Root, "Buyuk_20260101-000000.7z");
-        File.WriteAllBytes(file, RandomNumberGenerator.GetBytes(40 * 1024 * 1024 + 123));
+        File.WriteAllBytes(file, RandomNumberGenerator.GetBytes(DriveRemote.Chunk * 5 / 2 + 123));
 
         google.DropNextChunk = 1;
         var seen = new List<long>();
         await Cloud.UploadAsync(file, "Google", "Buyuk", null, st => { lock (seen) seen.Add(st.Bytes); }, default);
         Assert.Equal(4, google.Chunks);
-        Assert.Contains(seen, b => b > 0 && b < 40 * 1024 * 1024);
+        Assert.Contains(seen, b => b > 0 && b < DriveRemote.Chunk * 5 / 2);
 
         var back = Path.Combine(s.Root, "geri.7z");
         await Cloud.DownloadFileAsync("Google", "Buyuk", "Buyuk_20260101-000000.7z", back, default);
@@ -398,7 +408,7 @@ public class DriveApiTests
         using var google = new FakeGoogle();
         await ConnectAsync();
         var file = Path.Combine(s.Root, "Buyuk_20261110-112715.zip");
-        File.WriteAllBytes(file, RandomNumberGenerator.GetBytes(50 * 1024 * 1024));
+        File.WriteAllBytes(file, RandomNumberGenerator.GetBytes(DriveRemote.Chunk * 3 + (2 << 20)));
 
         // İlk parça gittikten sonra bağlantı kesilir ve geri gelmez: gönderim hata ile biter.
         google.OutageAfterChunks = 1;
@@ -419,7 +429,7 @@ public class DriveApiTests
         await Cloud.UploadAsync(file, "Google", "Yedek", null, st => { lock (seen) seen.Add(st.Bytes); }, default);
         Assert.Equal(1, google.Sessions);
         Assert.Single(google.ChunkStarts, start => start == 0);
-        Assert.True(seen.Min() >= 16 * 1024 * 1024, "ilerleme baştan başlamamalı");
+        Assert.True(seen.Min() >= DriveRemote.Chunk, "ilerleme baştan başlamamalı");
         Assert.Equal(new[] { "Yedek/Buyuk_20261110-112715.zip" }, google.Paths());
         var back = Path.Combine(s.Root, "geri.zip");
         await Cloud.DownloadFileAsync("Google", "Yedek", "Buyuk_20261110-112715.zip", back, default);
@@ -481,7 +491,31 @@ public class DriveApiTests
         Assert.True(audit.Status == "success", audit.Detail);
 
         var point = (await RestoreCatalog.ListAsync(job, default)).Single(p => p.Item == "P2");
+        Assert.Equal((4, 1), BackupRunner.Parallelism(job));
+        Assert.Equal((2, 3), BackupRunner.Parallelism(new Job { Targets = new() { s.Cloud1 } }));
         var dest = await RestoreEngine.RestoreFilesAsync(point, Directory.CreateDirectory(Path.Combine(s.Root, "don")).FullName, _ => { }, null, default);
         Assert.Equal("P2 içeriği", File.ReadAllText(Path.Combine(dest, "P2", "kod.txt")));
+    }
+
+    [Fact]
+    public async Task Slow_line_sends_four_files_to_google_at_once()
+    {
+        using var s = new Sandbox();
+        using var google = new FakeGoogle { ChunkDelayMs = 1500 };
+        await ConnectAsync();
+        var root = Path.Combine(s.Root, "Projeler");
+        foreach (var name in new[] { "P1", "P2", "P3", "P4", "P5", "P6" })
+        {
+            Directory.CreateDirectory(Path.Combine(root, name));
+            File.WriteAllText(Path.Combine(root, name, "kod.txt"), name + " içeriği");
+        }
+        var job = new Job { Name = "Yavas_hat", Mode = "dated", UseDateFolder = false, DatedOutput = "archive", Sources = new() { root }, Formats = new() { "7z" }, Targets = new() { "Google" }, RemoteFolder = "YEDEK", Keep = 0 };
+        Db.Save(job);
+        var r = await BackupRunner.RunAsync(job.Id, null, default);
+        Assert.True(r.Status == "success", r.Detail);
+        Assert.Equal(6, google.Paths().Count());
+        // Önceden aynı anda en çok 2 dosya gönderiliyordu.
+        Assert.True(google.MaxActive >= 3, $"aynı anda {google.MaxActive} dosya gönderildi");
+        Assert.True(google.MaxActive <= 4, $"aynı anda {google.MaxActive} dosya gönderildi");
     }
 }

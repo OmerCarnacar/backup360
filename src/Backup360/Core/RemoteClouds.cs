@@ -14,7 +14,9 @@ public sealed class DriveRemote(ApiClient api, string scope = "") : Remote
 {
     private const string FolderMime = "application/vnd.google-apps.folder";
     private const string Fields = "id,name,mimeType,size,md5Checksum,modifiedTime,parents";
-    private const int Chunk = 16 * 1024 * 1024;   // 256 KB'nin katı olmalı
+    // 256 KB'nin katı olmalı. Her parçadan sonra Google'ın yanıtı beklenir; parça 16 MB iken hızlı hatta zamanın
+    // önemli bir kısmı bu beklemeyle geçiyordu. Bağlantı koparsa en çok bir parça yeniden gönderilir.
+    public const int Chunk = 64 * 1024 * 1024;
     private readonly ConcurrentDictionary<string, string> _folders = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _create = new(1, 1);
 

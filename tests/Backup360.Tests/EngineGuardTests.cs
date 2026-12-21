@@ -145,6 +145,41 @@ public class RansomGuardTests
     }
 
     [Fact]
+    public async Task Sync_sends_only_ticked_files_in_order_and_single_files_from_other_folders()
+    {
+        using var s = new Sandbox();
+        var src = Folder(s, "2026-12-21");
+        foreach (var n in new[] { "Muhasebe_FULL_20261221-010000.7z", "Satis_FULL_20261221-010000.7z", "ERP_FULL_20261221-010000.7z", "notlar.txt" })
+            File.WriteAllText(Path.Combine(src, n), n);
+        var other = Folder(s, "Baska");
+        File.WriteAllText(Path.Combine(other, "rapor.xlsx"), "rapor");
+
+        // Seçim ve sıra tarihsiz adla tutulur: ertesi günün dosyası da aynı yerde durur.
+        Assert.Equal("Muhasebe_FULL.7z", Cloud.OrderKey("2026-12-21/Muhasebe_FULL_20261221-010000.7z"));
+        Assert.Equal("notlar.txt", Cloud.OrderKey("notlar.txt"));
+        var choices = Cloud.SyncChoices(new[] { src });
+        Assert.Equal(new[] { "ERP_FULL.7z", "Muhasebe_FULL.7z", "notlar.txt", "Satis_FULL.7z" }, choices.Select(c => c.Name));
+        Assert.Equal("Satis_FULL_20261221-010000.7z", choices[^1].Label);
+
+        var job = new Job { Name = "Gonder", Mode = "sync", Sources = new() { src, Path.Combine(other, "rapor.xlsx") }, Targets = new() { "nas" }, RemoteFolder = "" };
+        job.ItemsOff = new() { "notlar.txt" };
+        job.ItemOrder = new() { "Satis_FULL.7z", "ERP_FULL.7z", "Muhasebe_FULL.7z" };
+        Db.Save(job);
+        Assert.Equal("success", (await BackupRunner.RunAsync(job.Id, null, default)).Status);
+        var sent = Directory.GetFiles(s.Cloud2, "*", SearchOption.AllDirectories).Select(Path.GetFileName).ToList();
+        Assert.Equal(4, sent.Count);
+        Assert.DoesNotContain("notlar.txt", sent);
+        Assert.Contains("rapor.xlsx", sent);
+        var text = RunSteps.ReadText(Db.LastRun("job", job.Id)!.Id);
+        Assert.Contains("seçilmedi, atlandı: notlar.txt", text);
+
+        // Ertesi gün yeni tarihli dosyalar: seçilmeyen yine gitmez, sıra korunur.
+        var plan = BackupRunner.InOrder(new[] { "Muhasebe_FULL_20261222-010000.7z", "ERP_FULL_20261222-010000.7z", "Satis_FULL_20261222-010000.7z", "Yeni_FULL_20261222-010000.7z" },
+            Cloud.OrderKey, job.ItemOrder);
+        Assert.Equal(new[] { "Satis_FULL_20261222-010000.7z", "ERP_FULL_20261222-010000.7z", "Muhasebe_FULL_20261222-010000.7z", "Yeni_FULL_20261222-010000.7z" }, plan);
+    }
+
+    [Fact]
     public async Task Sync_stops_and_good_copies_stay_when_files_are_encrypted()
     {
         using var s = new Sandbox();

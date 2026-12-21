@@ -35,6 +35,8 @@ public partial class SyncEditorWindow
         Folder.Text = job.RemoteFolder;
         MirrorDelete.IsChecked = job.MirrorDelete;
         Excludes.Text = string.Join(";", job.Excludes);
+        (_itemsOff, _itemOrder) = (job.ItemsOff.ToList(), job.ItemOrder.ToList());
+        ShowPicked();
         _schedule = new ScheduleEditor(job.Schedule);
         ScheduleHost.Content = _schedule;
     }
@@ -61,6 +63,44 @@ public partial class SyncEditorWindow
         foreach (var s in Sources.SelectedItems.Cast<object>().ToList()) Sources.Items.Remove(s);
     }
 
+    /// <summary>Farklı klasörlerden tek tek dosya: her dosya listedeki sırayla gönderilir.</summary>
+    private void AddFiles_Click(object sender, RoutedEventArgs e)
+    {
+        var d = new OpenFileDialog { Multiselect = true, Title = "Gönderilecek dosyalar" };
+        if (d.ShowDialog(this) == true) foreach (var f in d.FileNames) AddSource(f);
+    }
+
+    private void SourceUp_Click(object sender, RoutedEventArgs e) => MoveSource(-1);
+    private void SourceDown_Click(object sender, RoutedEventArgs e) => MoveSource(1);
+
+    /// <summary>Kaynaklar listedeki sırayla gönderilir.</summary>
+    private void MoveSource(int step)
+    {
+        var i = Sources.SelectedIndex;
+        if (i < 0 || i + step < 0 || i + step >= Sources.Items.Count) return;
+        var item = Sources.Items[i];
+        Sources.Items.RemoveAt(i);
+        Sources.Items.Insert(i + step, item);
+        Sources.SelectedIndex = i + step;
+    }
+
+    private List<string> _itemsOff = new(), _itemOrder = new();
+
+    private void PickItems_Click(object sender, RoutedEventArgs e)
+    {
+        var window = ItemPickerWindow.ForSync(Sources.Items.Cast<string>().ToList(), _itemsOff, _itemOrder);
+        window.Owner = this;
+        if (window.ShowDialog() != true) return;
+        (_itemsOff, _itemOrder) = (window.ItemsOff, window.ItemOrder);
+        ShowPicked();
+    }
+
+    private void ShowPicked() => PickedText.Text = string.Join(" ", new[]
+    {
+        _itemsOff.Count > 0 ? $"{_itemsOff.Count} dosya gönderilmeyecek." : "",
+        _itemOrder.Count > 0 ? "Dosyalar seçtiğiniz sırayla gönderilir." : "",
+    }.Where(t => t.Length > 0));
+
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -75,6 +115,7 @@ public partial class SyncEditorWindow
             _job.RemoteFolder = Folder.Text.Trim();
             _job.MirrorDelete = MirrorDelete.IsChecked == true;
             _job.Excludes = Excludes.Text.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+            (_job.ItemsOff, _job.ItemOrder) = (_itemsOff, _itemOrder);
             _job.Schedule = schedule;
             Core.Validation.Check(_job);
             DialogResult = true;

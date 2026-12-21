@@ -75,6 +75,15 @@ public sealed class Job
     public string DbAgPolicy { get; set; } = "preferred";   // preferred | current
     public bool DbMultiSubnet { get; set; }
     public List<string> Excludes { get; set; } = new();
+    /// <summary>
+    /// Tarih bazlı (klasör klasör) işte yedeklenmeyecek öğeler: kaynak klasörün alt klasörleri ve "_KokDosyalar".
+    /// Kaynağa sonradan eklenen klasör listede olmadığı için yedeklenir. Boş: hepsi (önceki davranış).
+    /// </summary>
+    public List<string> ItemsOff { get; set; } = new();
+    /// <summary>Öncelik sırası: listedeki öğeler bu sırayla, önce sıkıştırılıp gönderilir; listede olmayanlar sonra, ada göre. Boş: ada göre (önceki davranış).</summary>
+    public List<string> ItemOrder { get; set; } = new();
+    /// <summary>Tarih bazlı işte kaynak klasörün kendi dosyaları tek tek (her biri ayrı arşiv) yedeklenir; seçilip sıralanabilir. Kapalı: hepsi tek "_KokDosyalar" arşivinde (önceki davranış).</summary>
+    public bool EachFile { get; set; }
     public Schedule Schedule { get; set; } = new();
     /// <summary>Yedek gecikti alarmı: 0 = zamanlamaya göre otomatik, &gt;0 = bu kadar saat başarılı yedek yoksa, &lt;0 = kapalı.</summary>
     public int AlertHours { get; set; }
