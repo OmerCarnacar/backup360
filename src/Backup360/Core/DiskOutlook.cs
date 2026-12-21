@@ -10,7 +10,8 @@ public sealed record DiskStream(string Job, long PerDay, Func<DayOfWeek, bool> W
 
 /// <summary>
 /// Diskin gün gün geleceği: her gün yeni yedekler yazılır, saklama kuralı süresi geçenleri siler. Sıra gerçek
-/// çalışmadaki gibidir; yeni yedek yazılırken en eskisi henüz silinmemiştir, en dolu an odur. Bugünkü yedek
+/// çalışmadaki gibidir; yeni yedek yazılırken en eskisi henüz silinmemiştir, en dolu an odur. Yer yetmezse süresi o gün
+/// dolan yedek yenisinden önce silinir (iş yazarken yer açar), bu durumda disk dolmuş sayılmaz. Bugünkü yedek
 /// boyutlarıyla hesaplanır; veritabanları büyüdükçe sonuç da değişir.
 /// </summary>
 public static class DiskOutlook
@@ -93,6 +94,14 @@ public static class DiskOutlook
                 while (streams[i].KeepDays > 0 && queues[i].Count > 1 && (day - queues[i].Peek().Day).TotalDays > streams[i].KeepDays) now += queues[i].Dequeue().Bytes;
             }
             foreach (var i in active) { queues[i].Enqueue((day, streams[i].PerDay)); now -= streams[i].PerDay; }
+            // Yer yetmezse iş yazarken en eski yedekleri siler (Cloud.MakeRoomAsync). Süresi o gün dolan yedek birkaç
+            // dakika erken gider, saklama kuralı bozulmaz; disk dolmuş sayılmaz. Önceden bu silme hesaba katılmıyordu:
+            // 81 GB boş ve 92 GB'lık en eski gece silinecekken 92 GB'lık yeni yedek "sığmıyor" deniyordu.
+            for (var k = 0; now < 0 && k < active.Count; k++)
+            {
+                var i = active[k];
+                while (now < 0 && streams[i].KeepDays > 0 && queues[i].Count > 1 && (day - queues[i].Peek().Day).TotalDays >= streams[i].KeepDays) now += queues[i].Dequeue().Bytes;
+            }
             lowest = Math.Min(lowest, now);
             if (now < 0) return (t - 1, lowest);
             foreach (var i in active)

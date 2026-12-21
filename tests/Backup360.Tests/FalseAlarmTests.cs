@@ -21,7 +21,7 @@ public class FalseAlarmTests
     }
 
     /// <summary>Gece işi: 27 veritabanı, gecede 79 GB, en büyük iki dosya 54 ve 20 GB, 4 gün saklanıyor.</summary>
-    private static Job Night(Sandbox s, string temp)
+    private static Job Night(Sandbox s, string temp, int newest = 1, long perNight = 0)
     {
         TargetStore.Save(new TargetDefinition { Name = "yedekdisk", Type = "alias", Auth = "none", Path = s.Cloud2 });
         WorkFolder.Save(temp, 1);
@@ -32,7 +32,9 @@ public class FalseAlarmTests
         };
         Db.Save(job);
         var sizes = new long[] { 54, 20 }.Select(x => x * Gb).Concat(Enumerable.Repeat(5L * Gb / 25, 25)).ToList();
-        for (var day = 4; day >= 1; day--)
+        var total = (double)sizes.Sum();
+        if (perNight > 0) sizes = sizes.Select(x => (long)(x / total * perNight)).ToList();
+        for (var day = newest + 3; day >= newest; day--)
         {
             var at = DateTime.Today.AddDays(-day).AddHours(1).ToString("yyyy-MM-dd HH:mm:ss");
             var id = Db.StartRun("job", job.Id, job.Name);
@@ -67,12 +69,36 @@ public class FalseAlarmTests
         (string, long, long)? Tight(string p) => p.StartsWith(s.Cloud2, StringComparison.OrdinalIgnoreCase) ? ("Y:\\", 10 * Gb, 400 * Gb) : ("C:\\", 105 * Gb, 476 * Gb);
         Assert.Equal(Problems.Warning, Assert.Single(DiskSpace.Check(Db.Jobs(), Tight)).Level);
         // Saklama süresi uzatılınca silinecek yedek kalmaz: yeni yedek sığmıyor, hata.
-        job.KeepDays = 5;
+        job.KeepDays = 6;
         Db.Save(job);
         (string, long, long)? Full(string p) => p.StartsWith(s.Cloud2, StringComparison.OrdinalIgnoreCase) ? ("Y:\\", 10 * Gb, 400 * Gb) : ("C:\\", 105 * Gb, 476 * Gb);
         var y = Assert.Single(DiskSpace.Check(Db.Jobs(), Full), i => i.Root == "Y:\\");
         Assert.Equal(Problems.Error, y.Level);
         Assert.Contains("eski yedekler silindikten sonra da", y.Message);
+    }
+
+    /// <summary>
+    /// Sunucudaki durum (21.12 sabahı): bu gecenin yedeği alınmış, 18–21.12 arası dört gece duruyor, gecede yaklaşık
+    /// 92 GB, Y:\ 500 GB ve 81,4 GB boş. Bu gece 18.12 yeni yedekten önce silinir; yer yeter, hata çıkmaz.
+    /// Önceden 18.12 yeni yedek yazıldıktan sonra siliniyor sayılıyor, "eski yedekler silindikten sonra da yer yetmiyor" deniyordu.
+    /// </summary>
+    [Fact]
+    public void Server_disk_after_tonights_run_is_not_reported_full_when_the_oldest_night_expires_first()
+    {
+        using var s = new Sandbox();
+        var temp = Directory.CreateDirectory(Path.Combine(s.Root, "gecici")).FullName;
+        Night(s, temp, newest: 0, perNight: 92 * Gb);
+        (string, long, long)? Disk(string p) => p.StartsWith(s.Cloud2, StringComparison.OrdinalIgnoreCase) ? ("Y:\\", 81 * Gb + 400L * (1 << 20), 500 * Gb) : ("C:\\", 105 * Gb, 476 * Gb);
+        Assert.DoesNotContain(DiskSpace.Check(Db.Jobs(), Disk), i => i.Level == Problems.Error);
+        var f = Assert.Single(DiskSpace.Forecast(Db.Jobs().Single(), Disk));
+        Assert.True(f.DaysLeft == null, DiskSpace.Describe(f));
+
+        // Gerçekten yer yoksa (ör. 1,7 GB boş ve aynı diskte 90 GB başka dosya) yine hata verilir.
+        (string, long, long)? Full(string p) => p.StartsWith(s.Cloud2, StringComparison.OrdinalIgnoreCase) ? ("Y:\\", 1 * Gb, 500 * Gb) : ("C:\\", 105 * Gb, 476 * Gb);
+        var job = Db.Jobs().Single();
+        job.KeepDays = 5;
+        Db.Save(job);
+        Assert.Contains(DiskSpace.Check(Db.Jobs(), Full), i => i.Root == "Y:\\" && i.Level == Problems.Error);
     }
 
     [Fact]

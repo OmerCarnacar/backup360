@@ -186,12 +186,15 @@ public class DiskForecastTests
         Assert.Null(ok.DaysLeft);
         Assert.Contains("eski yedekler silindiği için dolmaz; en dolu anda yaklaşık 130,0 GB boş kalır.", DiskSpace.Describe(ok));
         Assert.Empty(DiskSpace.Check(Db.Jobs(), p => Disk(p, 450 * gb)));
-        // Sığmıyorsa sığan en uzun süre önerilir ve önceden uyarılır.
-        var bad = Assert.Single(DiskSpace.Forecast(job, p => Disk(p, 250 * gb)));
-        Assert.Equal((3.0, 3), (bad.DaysLeft!.Value, bad.MaxKeepDays!.Value));
-        var issue = Assert.Single(DiskSpace.Check(Db.Jobs(), p => Disk(p, 250 * gb)));
+        // 250 GB: 4. gün süresi dolan yedek yenisi yazılırken birkaç dakika erken silinir, sığar; dolacak denmez.
+        // Önceden "3 gün sonra dolar" deniyordu.
+        Assert.Null(Assert.Single(DiskSpace.Forecast(job, p => Disk(p, 250 * gb))).DaysLeft);
+        // Gerçekten sığmıyorsa sığan en uzun süre önerilir ve önceden uyarılır.
+        var bad = Assert.Single(DiskSpace.Forecast(job, p => Disk(p, 230 * gb)));
+        Assert.Equal((2.0, 3), (bad.DaysLeft!.Value, bad.MaxKeepDays!.Value));
+        var issue = Assert.Single(DiskSpace.Check(Db.Jobs(), p => Disk(p, 230 * gb)));
         Assert.Equal(Problems.Warning, issue.Level);
-        Assert.Contains("yaklaşık 3 gün sonra dolar. Dolmaması için bu işte en çok 3 günlük yedek saklayın.", issue.Message);
+        Assert.Contains("yaklaşık 2 gün sonra dolar. Dolmaması için bu işte en çok 3 günlük yedek saklayın.", issue.Message);
         // Log işinin ilk çalışması birikmiş logu taşır; günlük ortalamaya katılmaz (48 × 1 GB), ama diskteki yeri sayılır.
         var logJob = new Job { Name = "Gece Log", Mode = "database", DbType = "log", Targets = new() { "gdrive" }, Keep = 0, KeepDays = 7, Schedule = new Schedule { Type = "minutes", Interval = 30 } };
         Db.Save(logJob);
