@@ -1,3 +1,19 @@
+## 2026.12.21.0932
+
+### Eklendi
+- İş düzenleme ekranında Kaynaklar sekmesine "Klasör içindekiler…" penceresi eklendi: klasör klasör yedeklemede alt klasörler işaretlenir, işaretsiz olan yedeklenmez; "En üste / Yukarı / Aşağı / En alta" ile sıralanır, üstteki önce sıkıştırılıp gönderilir. Kaynağa sonradan eklenen klasör yine yedeklenir ve sona gelir
+- Aynı pencerede "Klasörün kendi dosyalarını tek tek yedekle" seçeneği: işaretlenirse kökteki her dosya ayrı yedek olur, seçilip sıralanabilir. İşaretlenmezse dosyalar eskisi gibi tek "_KokDosyalar" arşivinde toplanır
+- Kaynak listesinde "Yukarı / Aşağı": kaynaklar listedeki sırayla yedeklenir
+- Klasör eşitlemede "Dosya ekle" (farklı klasörlerden tek tek dosya), "Yukarı / Aşağı" ve "Klasör içindekiler…": klasördeki dosyalar işaretlenir ve sıralanır, işaretsiz dosya gönderilmez (hedefteki eski kopyası silinmez). Seçim ve sıra tarihsiz adla tutulur; ertesi günün "Satis_FULL_…" dosyası da aynı sırada gider
+- Süresi geçen yedekler işin bir sonraki çalışmasını beklemeden 5 dakikada bir silinir (yeni "Backup360-Saklama" görevi; program bir kez açılınca kurulur). Kural iş çalışırken uygulananın aynısıdır: her öğenin en yeni yedeği ve fark yedeğinin dayandığı tam yedek korunur. Yalnızca bu bilgisayardan erişilen hedeflere uygulanır, çalışmakta olan işe dokunulmaz; işin kilidi alınmadığı için tam o anda başlayan yedek atlanmaz
+
+### Değişti
+- Bulut ya da sunucu hedefi olan işte aynı anda 4 dosya gönderiliyor; önceden 2 idi. Sırada bekleyen arşiv sayısı 3'ten 1'e indi, diskteki geçici dosya sayısı değişmedi. Yalnızca yerel/ağ hedefli işler eskisi gibi
+- Google Drive'a dosyalar 16 MB yerine 64 MB'lık parçalarla gönderiliyor; her parçadan sonraki bekleme daha az zaman alıyor
+
+### Düzeltildi
+- Çalışma günlüğünde "Kaynak kullanımı" satırı "Özet" satırından sonra yazılıyordu; özet artık son satır
+
 ## 2026.12.21.0827
 
 ### Eklendi
