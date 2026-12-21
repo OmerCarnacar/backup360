@@ -1,3 +1,16 @@
+## 2026.12.21.0827
+
+### Eklendi
+- İş penceresinde, disk satırının altında yerel hedefte gerçekte ne durduğu yazıyor: bu işin kaç günlük yedeği olduğu (tarih aralığı, dosya sayısı, boyut), son çalışmada kaç eski yedeğin silindiği ve ne kadar yer açıldığı, saklama süresi geçtiği halde silinmemiş yedekler (kırmızı), iş klasöründe saklama kuralının dokunmadığı dosyalar ve aynı diskte başka işlerin ve dosyaların ne kadar yer kapladığı. Hiçbir şey silinmez; karar, silmeyi yapan kodla aynı kuraldan gelir
+- Silinen her eski yedeğin boyutu çalışmanın günlüğüne yazılıyor
+
+### Değişti
+- Program açıkken yeniden başlatılırsa ikinci bir pencere açılmıyor, açık olan pencere öne geliyor. Önceden her başlatma yeni bir giriş penceresi açıyordu. Zamanlanmış yedekler ve sunucudaki başka kullanıcıların oturumları etkilenmiyor
+
+### Düzeltildi
+- Always On: replikaya gönderilmeyi ya da uygulanmayı bekleyen günlük yoksa eşitlenen replika geride sayılmıyor. Önceden yalnızca son işlem saatleri karşılaştırılıyordu; az kullanılan veritabanlarında replikada eksik veri yokken "Replika birincilin 15 dakika gerisinde" uyarısı çıkıyordu. Veri akışı durdurulmuş replikada gecikme eskisi gibi gösteriliyor
+- Veritabanı işi uyarıyla bitince "Bazı dosyalar yedeklenemedi" yazmıyor; Always On uyarısında bunu söylüyor, gönderim sırasında doğan uyarı (ör. eski yedekler silinemedi) önce gösteriliyor
+
 ## 2026.12.18.0848
 
 ### Düzeltildi
