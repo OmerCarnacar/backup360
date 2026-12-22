@@ -1,3 +1,12 @@
+## 2026.12.22.0914
+
+### Düzeltildi
+- SQL Server log yedeği alındıktan sonra iş durdurulursa, sunucu yeniden başlarsa, doğrulama, sıkıştırma ya da gönderim başarısız olursa veya çalışma yarım kalırsa log dosyası siliniyordu; SQL Server o parçayı bir daha vermediği için log zincirinde boşluk kalıyordu. Dosya artık bekletilir, işin sonraki çalışmasında kendi alındığı zamanla arşivlenir, doğrulanır ve gönderilir
+- Tam yedek işi birkaç gün başarısız olunca log işinin saklama kuralı, elde kalan tam yedeğin loglarını da siliyordu; o tam yedekten ileri gidilemiyordu. Disk dolunca yer açma da bu logları silebiliyordu. Her veritabanının en yeni tam yedeğinden sonraki loglar artık silinmez; yeni tam yedek alındıkça eskileri silinir. İş penceresindeki saklama bilgisi de aynı kuralı gösterir
+- Yerel diske ve ağ klasörüne 64 MB'tan küçük dosyalar doğrudan son adlarıyla yazılıyordu; kopya yarıda kalınca yarım dosya en yeni yedek gibi görünüyordu. Artık önce geçici adla yazılır, tamamlanınca adlandırılır
+- İş başında eski yedekler silinirken ayar veritabanı o an meşgulse iş hiçbir şey yedeklemeden düşüyordu; artık not yazılır ve yedek alınır. 5 dakikalık saklama görevi de bu hatada durmaz
+- Belirli bir log noktasına geri yüklerken seçilen log, kullanılan tam yedekten önceye düşüyorsa veritabanı seçilen zamana değil tam yedeğin anına dönüyor ve işlem başarılı görünüyordu; artık açık bir hatayla durur, yarım veritabanı bırakılmaz
+
 ## 2026.12.21.1002
 
 ### Düzeltildi
