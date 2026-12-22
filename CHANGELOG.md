@@ -1,3 +1,17 @@
+## 2026.12.22.1002
+
+### Değişti
+- Disk uyarısı, diski neyin doldurduğunu yazar: bu işin yedekleri, diğer işlerin yedekleri ve başka dosyalar kaç GB, günde ne kadar yazılıyor
+- "Hedef diskte yer kalmazsa en eski yedekleri sırayla sil" açık olan işte saklama süresinin tamamı diske sığmıyorsa hata yerine uyarı verilir: yedek yine alınır, diske kaç günlük yedek sığdığı söylenir
+- SFTP sunucusunun anahtarı ve FTPS sunucusunun kendinden imzalı sertifikası ilk bağlantıda kaydedilir; sonra farklı bir kimlik gelirse bağlanılmaz. Önceden her sunucu kabul ediliyordu. Sunucu gerçekten değiştiyse hedef aynı adla yeniden tanımlanır. Mevcut hedefler ilk bağlantıda kendiliğinden kaydedilir
+
+### Düzeltildi
+- Disk tahmini, yer yetmeyince süresi o gün dolan yedeğin önce silineceğini varsayıyordu; "yer kalmazsa sil" seçeneği kapalı olan iş bunu yapmıyordu ve yeni yedek sığmayabiliyordu. Artık yer yetmezse yalnızca süresi o gün dolan yedekler yenisinden önce silinir; süresi dolmamış yedeğe dokunulmaz
+- Günde bir çalışan iş aynı gün elle yeniden çalıştırılınca gecelik miktar tahmini bir hafta boyunca fazla çıkıyor, gereksiz disk uyarısı doğuruyordu
+- Yerel disk ve ağ klasörü hedefinin içindeki klasör bağlantıları (junction) izleniyordu; saklama kuralı hedefin dışındaki dosyaları silebiliyordu. Bağlantılar artık listelenmez, onlara yazılmaz ve silinmez
+- Geri yüklemede indirilen dosya, hedefin bildirdiği parmak iziyle karşılaştırılıyordu; hedefte değiştirilmiş bir yedek fark edilmiyordu. Artık gönderilirken kaydedilen parmak izi esas alınır
+- MySQL ve PostgreSQL yedeğinde "-" ile başlayan veritabanı adı araca seçenek olarak geçebiliyordu; artık açık bir hatayla reddedilir
+
 ## 2026.12.22.0914
 
 ### Düzeltildi
