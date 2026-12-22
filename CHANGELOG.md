@@ -1,3 +1,13 @@
+## 2026.12.22.1041
+
+### Eklendi
+- SQL Server işlerine "SQL Server yedeğini 7z'ye koymadan gönder" seçeneği eklendi (Sıkıştırma sekmesi, kapalı gelir). SQL Server'ın zaten sıkıştırdığı yedek arşive konmadan .bak (log işinde .trn) olarak gider; arşivleme ve arşiv testi süresi ortadan kalkar. CHECKSUM, RESTORE VERIFYONLY ve hedefteki kopyanın karşılaştırılması sürer. Parolalı işte ve SQL Server'ın sıkıştıramadığı yedekte seçili biçim kullanılır
+- Arşivlenmemiş .bak ve .trn yedekleri geri yüklenir, denetlenir ve saklama kuralına girer. Eski arşivlerle aynı zincirde kullanılabilirler
+
+### Değişti
+- Seçenek açıldığında ya da kapatıldığında eski türdeki yedekler de süreleri dolunca silinir; yerine yenisi gelmeyen öğenin son yedeği korunur
+- Eşitlemede seçilen dosyalar ve sıra, SQL yedeğinin uzantısı değişince de geçerli kalır
+
 ## 2026.12.22.1028
 
 ### Eklendi
