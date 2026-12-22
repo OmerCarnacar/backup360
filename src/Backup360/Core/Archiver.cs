@@ -359,12 +359,22 @@ public static class Archiver
         if (p.ExitCode != 0) throw new IOException($"7-Zip ({f.Key}) hata verdi (kod {p.ExitCode}): {LastLines(await stdout + await stderr)}");
     }
 
+    public static int ZstdWorkers(ArchiveRequest req)
+    {
+        if (req.Level >= 9 && !req.Stored) return 1;
+        var cap = Cap(req.LowImpact ? LowImpactThreads : 0);
+        return Math.Min(4, cap > 0 ? cap : CpuLimit.MachineCores);
+    }
+
     private static async Task CompressZstdAsync(ArchiveRequest req, string output, Stream source, CancellationToken ct)
     {
         await using var file = File.Create(output);
         // En yüksek seviyede zstd'nin "ultra" düzeyi (22) kullanılır.
         await using var zstd = new CompressionStream(file, req.Stored ? 1 : req.Level >= 9 ? 22 : req.Level * 2 + 1);
         zstd.SetParameter(ZSTD_cParameter.ZSTD_c_checksumFlag, 1);
+        // En yüksek seviyenin penceresi çok büyüktür: ölçümde çok çekirdek onu hızlandırmadı, belleği artırdı. Daha düşük
+        // seviyelerde 4 çekirdek aynı boyutta yaklaşık iki kat hızlıdır.
+        if (ZstdWorkers(req) is > 1 and var workers) zstd.SetParameter(ZSTD_cParameter.ZSTD_c_nbWorkers, workers);
         await source.CopyToAsync(zstd, 1 << 20, ct);
     }
 

@@ -156,6 +156,7 @@ public static class Db
               target TEXT NOT NULL, base TEXT NOT NULL, path TEXT NOT NULL, job_id INTEGER NOT NULL, job_name TEXT NOT NULL,
               size INTEGER NOT NULL, md5 TEXT NOT NULL, created TEXT NOT NULL, last_check TEXT, status TEXT NOT NULL DEFAULT 'unknown', detail TEXT NOT NULL DEFAULT '',
               PRIMARY KEY(target, base, path));
+            CREATE INDEX IF NOT EXISTS ix_backup_files_job ON backup_files(job_id, created);
             CREATE TABLE IF NOT EXISTS job_state(job_id INTEGER NOT NULL, item TEXT NOT NULL COLLATE NOCASE, fingerprint TEXT NOT NULL, PRIMARY KEY(job_id, item));
             CREATE TABLE IF NOT EXISTS targets(name TEXT PRIMARY KEY COLLATE NOCASE, type TEXT NOT NULL, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS problems(

@@ -1016,7 +1016,7 @@ public static class BackupRunner
                     (file, keepLocal) = (kept, true);
                 }
 
-                var fingerprint = await Task.Run(() => BackupAudit.Md5Of(file, null, ct), ct);
+                string? fingerprint = null;   // ilk gönderimde kopyalanırken hesaplanır, sonraki hedeflerde aynısı aranır
                 var name = Path.GetFileName(file);
                 var relative = p.Item.DateFolder == null ? name : $"{p.Item.DateFolder}/{name}";
                 var reached = 0;
@@ -1045,7 +1045,7 @@ public static class BackupRunner
                             }
                             finally { run.Retention.Release(); }
                         }
-                        await Cloud.UploadAsync(file, target, folder, log.Write, s => run.Board.Report(p.Label, s), ct, fingerprint, percent =>
+                        fingerprint = await Cloud.UploadAsync(file, target, folder, log.Write, s => run.Board.Report(p.Label, s), ct, fingerprint, percent =>
                         {
                             // Kopya bitti; hedefteki dosya geri okunuyor. Adım listesinde ayrı görünür, "gönderiliyor"da takılmış sanılmaz.
                             if (percent < 0) log.Write($"[{p.Label}] gönderildi, hedefteki kopya okunup karşılaştırılıyor...");
@@ -1066,7 +1066,7 @@ public static class BackupRunner
                     reached++;
                     await AfterSendAsync(run, $"{target} hedefindeki yedek sağlık listesine yazılamadı", () =>
                     {
-                        Db.RecordBackup(target, run.BaseFolder, relative, job.Id, job.Name, size, fingerprint);
+                        Db.RecordBackup(target, run.BaseFolder, relative, job.Id, job.Name, size, fingerprint ?? "");
                         return Task.CompletedTask;
                     });
                     run.Board.Show(p.Label, "retention");

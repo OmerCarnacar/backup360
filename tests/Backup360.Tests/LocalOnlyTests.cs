@@ -33,6 +33,73 @@ public class LocalOnlyTests
         Assert.Equal("SHA256:bbb", TargetStore.Load("nas2")!.Pin);
     }
 
+    /// <summary>Büyük dosyanın parmak izi kopyalanırken hesaplanır; ayrı okumayla bulunanla aynıdır ve hedefteki kopya tutar.</summary>
+    [Fact]
+    public async Task Fingerprint_taken_while_copying_equals_a_separate_read()
+    {
+        using var s = new Sandbox();
+        foreach (var size in new[] { 70 << 20, 1000 })
+        {
+            var file = Path.Combine(s.Root, $"b{size}.7z");
+            File.WriteAllBytes(file, System.Security.Cryptography.RandomNumberGenerator.GetBytes(size));
+            var returned = await Cloud.UploadAsync(file, "nas", "gece", null, null, default);
+            Assert.Equal(BackupAudit.Md5Of(file), returned);
+            Assert.Equal(returned, BackupAudit.Md5Of(Path.Combine(s.Cloud2, "gece", Path.GetFileName(file))));
+            // Yanlış parmak iziyle gönderim (ikinci hedefte farklı içerik) yine reddedilir.
+            await Assert.ThrowsAnyAsync<IOException>(() => Cloud.UploadAsync(file, "nas", "gece", null, null, default, new string('0', 32)));
+        }
+    }
+
+    /// <summary>Hızlı kontrol en yeni yedeği, farkın dayandığı tam yedeği ve daha önce bozuk bulunanı okur; gerisinin boyutuna bakar.</summary>
+    [Fact]
+    public void Quick_audit_reads_only_the_backups_a_restore_would_need_first()
+    {
+        BackupFile F(string path, string status = BackupAudit.Ok) => new("nas", "gece", path, 1, "Gece", 10, "x", "2026-12-20", null, status, "");
+        var files = new[]
+        {
+            F("2026-12-19/ERP_FULL_20261219-010000.7z"), F("2026-12-20/ERP_FULL_20261220-010000.7z", BackupAudit.Changed),
+            F("2026-12-21/ERP_FULL_20261221-010000.7z"), F("2026-12-22/ERP_FULL_20261222-010000.7z"),
+            F("A_20261218-010000.zip"), F("A_20261219-010000.zip"), F("A_FARK-20261218-010000_20261220-010000.zip"),
+            F("CRM_FULL_20261222-010000.7z"),
+        };
+        var present = files.Select(f => f.Path).Where(p => !p.StartsWith("CRM")).ToList();
+        Assert.Equal(new[] { "2026-12-20/ERP_FULL_20261220-010000.7z", "2026-12-22/ERP_FULL_20261222-010000.7z", "A_20261218-010000.zip", "A_FARK-20261218-010000_20261220-010000.zip" },
+            BackupAudit.MustRead(files, present).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>Pano görev zamanlarını en çok 5 dakika saklar; bir görevin saati geçince yeniden okur.</summary>
+    [Fact]
+    public void Known_task_times_are_reused_until_a_task_is_due_or_five_minutes_pass()
+    {
+        var at = new DateTime(2026, 12, 22, 10, 0, 0);
+        var next = new DateTime?[] { at.AddMinutes(2), null, at.AddHours(5) };
+        Assert.True(TaskPlanner.Fresh(at, next, at.AddMinutes(1)));
+        Assert.False(TaskPlanner.Fresh(at, next, at.AddMinutes(3)));
+        Assert.True(TaskPlanner.Fresh(at, new DateTime?[] { null }, at.AddMinutes(4)));
+        Assert.False(TaskPlanner.Fresh(at, new DateTime?[] { null }, at.AddMinutes(6)));
+    }
+
+    /// <summary>zstd'nin her ayarında arşiv doğrulanır ve aynı içerik geri gelir.</summary>
+    [Theory]
+    [InlineData(3)]
+    [InlineData(7)]
+    [InlineData(9)]
+    public async Task Zstd_archive_round_trips_with_and_without_extra_cores(int level)
+    {
+        using var s = new Sandbox();
+        var src = s.Tree("Belge");
+        File.WriteAllBytes(Path.Combine(src, "buyuk.bin"), Enumerable.Range(0, 20 << 20).Select(i => (byte)(i * 7 ^ i >> 9)).ToArray());
+        var format = Formats.Get("tar.zst");
+        var request = new ArchiveRequest(new[] { src }, Array.Empty<string>(), Path.Combine(s.Root, "x"), level, null);
+        Assert.InRange(Archiver.ZstdWorkers(request), 1, level < 9 ? 4 : 1);
+        var made = await Archiver.CreateAsync(format, request, null, default);
+        await Archiver.VerifyAsync(format, made.Path, null, default);
+        var job = Path.Combine(s.Root, "geri");
+        Directory.CreateDirectory(job);
+        using (var z = new ZstdSharp.DecompressionStream(File.OpenRead(made.Path))) System.Formats.Tar.TarFile.ExtractToDirectory(z, job, false);
+        Assert.Equal(Sandbox.Hashes(src), Sandbox.Hashes(Path.Combine(job, "Belge")));
+    }
+
     [Fact]
     public async Task Database_name_starting_with_a_dash_is_refused_instead_of_becoming_a_tool_option()
     {

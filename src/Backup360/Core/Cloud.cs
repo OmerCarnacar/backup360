@@ -544,7 +544,8 @@ public static class Cloud
     /// paylaşımında kopya geri okunur: büyük dosyada uzun sürer, ilerlemesi <paramref name="checking"/> ile bildirilir.
     /// <paramref name="md5"/> yerel dosyanın bilinen parmak izidir; verilirse yerel dosya yeniden okunmaz.
     /// </summary>
-    public static Task UploadAsync(string localFile, string target, string folder, Action<string>? log, Action<TransferStats>? stats, CancellationToken ct,
+    /// <returns>Dosyanın parmak izi (MD5): verildiyse o, verilmediyse gönderilen verininki.</returns>
+    public static Task<string> UploadAsync(string localFile, string target, string folder, Action<string>? log, Action<TransferStats>? stats, CancellationToken ct,
         string? md5 = null, Action<int>? checking = null) => UseAsync(target, async r =>
     {
         var name = Path.GetFileName(localFile);
@@ -552,10 +553,16 @@ public static class Cloud
         var size = new FileInfo(localFile).Length;
         var meter = new Meter(stats) { Total = size, FilesTotal = 1 };
         var progress = meter.Track(name, size);
-        await RetryAsync(() => r.UploadAsync(localFile, path, progress, ct), ct, ArchiveWaits, log);
-        meter.Done(name, size);
-
         var disk = r as LocalRemote;
+        // Diske kopyalarken okunan verinin parmak izi aynı anda hesaplanır; önceden dosya bunun için bir kez daha okunuyordu.
+        await RetryAsync(async () =>
+        {
+            if (disk == null) await r.UploadAsync(localFile, path, progress, ct);
+            else if (await disk.CopyInAsync(localFile, path, progress, md5 == null, ct) is { Length: > 0 } copied) md5 = copied;
+        }, ct, ArchiveWaits, log);
+        meter.Done(name, size);
+        md5 ??= await Task.Run(() => BackupAudit.Md5Of(localFile, null, ct), ct);
+
         RemoteItem? info = null;
         await RetryAsync(async () => info = await r.StatAsync(path, disk == null, ct), ct);
         if (info == null || info.Size != size) throw new IOException("yüklenen dosya doğrulanamadı: hedefteki boyut farklı.");
@@ -565,10 +572,17 @@ public static class Cloud
             checking?.Invoke(-1);
             stored = await disk.Md5Async(path, checking, ct);
         }
-        if (stored.Length > 0 && !string.Equals(stored, md5 ?? await Task.Run(() => BackupAudit.Md5Of(localFile, null, ct), ct), StringComparison.OrdinalIgnoreCase))
+        if (stored.Length > 0 && !string.Equals(stored, md5, StringComparison.OrdinalIgnoreCase))
             throw new IOException("yüklenen dosya doğrulanamadı: hedefteki parmak izi farklı.");
         log?.Invoke($"  Yeni: {name}");
-        return 0;
+        return md5;
+    }, ct);
+
+    /// <summary>Diskteki ya da ağ klasöründeki yedeğin parmak izi; okunamazsa boş döner. Diğer hedeflerde boştur.</summary>
+    public static Task<string> LocalMd5Async(string target, string path, CancellationToken ct) => UseAsync(target, async r =>
+    {
+        try { return r is LocalRemote disk ? await disk.Md5Async(path, null, ct) : ""; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return ""; }
     }, ct);
 
     /// <summary>Sıkıştırmadan birebir gönderir. Silme açıksa hedeften kalkanlar önce _silinenler altına alınır.</summary>

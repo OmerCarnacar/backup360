@@ -58,10 +58,12 @@ public partial class DashboardPage
     {
         InitializeComponent();
         _heroBrush = HeroBanner.Background;
-        _live.Tick += (_, _) => RefreshLive();
+        // Pencere küçültülmüş ya da gizliyken hiçbir şey okunmaz.
+        bool Seen() => IsVisible && System.Windows.Window.GetWindow(this) is { WindowState: not WindowState.Minimized };
+        _live.Tick += (_, _) => { if (Seen()) RefreshLive(); };
         _clock.Tick += (_, _) => _upcoming.ForEach(u => u.Tick());
-        _slow.Tick += (_, _) => Ui.Guard(RefreshAsync);
-        _servers.Tick += (_, _) => Ui.Guard(RefreshServersAsync);
+        _slow.Tick += (_, _) => { if (Seen()) Ui.Guard(RefreshAsync); };
+        _servers.Tick += (_, _) => { if (Seen()) Ui.Guard(RefreshServersAsync); };
         Loaded += (_, _) =>
         {
             _live.Start();
@@ -77,7 +79,8 @@ public partial class DashboardPage
 
     /// <summary>
     /// SQL Server işlerinin sunucularından Always On ve veritabanı durumunu okur. Sunucu başına en geniş iş
-    /// kullanılır. Yalnızca okur; pano açıkken dakikada bir yenilenir ve önceki okuma bitmeden yenisi başlamaz.
+    /// kullanılır. Yalnızca okur; pano açıkken Always On durumu dakikada bir, veritabanı raporu <see cref="ReportAge"/> sürede bir
+    /// yenilenir ve önceki okuma bitmeden yenisi başlamaz.
     /// </summary>
     private async Task RefreshServersAsync()
     {
@@ -103,15 +106,24 @@ public partial class DashboardPage
         finally { _readingServers = false; }
     }
 
+    /// <summary>
+    /// Veritabanı raporu (boyutlar, dosyalar, msdb yedek geçmişi) her veritabanı için ayrı sorgu çalıştırır; dakikada bir
+    /// okunması canlı sunucuyu boşuna yoruyordu. Boyut ve yedek tarihi dakikalar içinde anlamlı değişmez.
+    /// </summary>
+    private static readonly TimeSpan ReportAge = TimeSpan.FromMinutes(5);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime At, List<DbReport> Reports)> KnownReports = new(StringComparer.OrdinalIgnoreCase);
+
     private static async Task<ServerStatus> ReadServerAsync(Job job)
     {
+        var key = $"{job.DbServer.Trim()}|{job.DbPort}|{job.DbAuth}|{job.DbUser}";
         AgSnapshot? ag = null;
         List<DbReport>? reports = null;
         string? error = null;
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            reports = await MsSql.ReportAsync(job, cts.Token);
+            if (KnownReports.TryGetValue(key, out var known) && DateTime.UtcNow - known.At < ReportAge) reports = known.Reports;
+            else KnownReports[key] = (DateTime.UtcNow, reports = await MsSql.ReportAsync(job, cts.Token));
             ag = await AgHealth.ReadAsync(job, cts.Token);
         }
         catch (Exception e) when (e is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or OperationCanceledException or IOException)
@@ -120,6 +132,8 @@ public partial class DashboardPage
         }
         return new ServerStatus(job.DbServer, ag, reports, error, DateTime.Now);
     }
+
+    private int _liveTicks;
 
     public void RefreshLive()
     {
@@ -135,6 +149,8 @@ public partial class DashboardPage
         // Birden çok iş yan yana durur; pano aşağı doğru uzamaz.
         LivePanel.Columns = states.Count >= 2 && ActualWidth >= 1100 ? 2 : 1;
         LiveTitle.Visibility = states.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // Canlı kart 300 ms'de bir yenilenir; açık sorun sayısı için veritabanını 3 saniyede bir okumak yeter.
+        if (_liveTicks++ % 10 != 0) return;
         var (errors, warnings) = Problems.OpenCounts();
         ProblemBar.IsOpen = errors + warnings > 0;
         ProblemBar.Severity = errors > 0 ? Wpf.Ui.Controls.InfoBarSeverity.Error : Wpf.Ui.Controls.InfoBarSeverity.Warning;
@@ -190,7 +206,7 @@ public partial class DashboardPage
 
     public async Task RefreshAsync()
     {
-        var all = Db.RecentRuns(20000);
+        var all = await Task.Run(() => Db.RecentRuns(20000));   // binlerce satır; arayüz bu sırada takılmasın
         _runs = all;
         var recent = all.Where(r => DateTime.TryParse(r.Started, out var d) && d > DateTime.Now.AddDays(-7)).ToList();
         var failures = recent.Count(r => r.Status is "failed" or "corrupt");
@@ -236,7 +252,7 @@ public partial class DashboardPage
         Feed.ItemsSource = feed;
         FeedEmpty.Visibility = feed.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        var times = await TaskPlanner.ReadTimesAsync();
+        var times = await TaskPlanner.RecentTimesAsync();
         DateTime? Next(string task) => times.TryGetValue(task, out var t) ? t.Next : null;
         var jobs = Db.Jobs();
         var list = new List<UpcomingVm>();

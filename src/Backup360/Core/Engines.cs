@@ -264,6 +264,7 @@ public static class TaskPlanner
 
     private static async Task PowerShellAsync(string script, string? password = null)
     {
+        _times = null;   // görev değişiyor: panonun bildiği zamanlar eskidi
         // Sondaki "exit 0": gerçek hata betiği durdurur (Stop) ve buraya gelinmez; bastırılmış bir
         // "bulunamadı" ise çıkış kodunu bozmaz.
         var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes("$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';" + script.TrimEnd().TrimEnd(';') + ";exit 0"));
@@ -391,6 +392,26 @@ public static class TaskPlanner
         var (_, text) = await Proc.RunAsync("schtasks.exe", new[] { "/Query", "/TN", taskName, "/FO", "LIST" }, null, CancellationToken.None);
         return text.Contains(taskName, StringComparison.OrdinalIgnoreCase);
     });
+
+    private static readonly TimeSpan TimesAge = TimeSpan.FromMinutes(5);
+    private static (DateTime At, Dictionary<string, (DateTime? Next, DateTime? Last)> Times)? _times;
+
+    /// <summary>
+    /// Pano için görev zamanları: her okuma yeni bir PowerShell başlatır, 30 saniyede bir yapılması sunucuyu yoruyordu.
+    /// Son okuma, bir görevin sırası gelene ya da bir görev değişene kadar en çok 5 dakika kullanılır.
+    /// </summary>
+    public static async Task<Dictionary<string, (DateTime? Next, DateTime? Last)>> RecentTimesAsync()
+    {
+        if (_times is { } known && Fresh(known.At, known.Times.Values.Select(t => t.Next), DateTime.Now)) return known.Times;
+        var asked = DateTime.Now;
+        var times = await ReadTimesAsync();
+        if (times.Count > 0) _times = (asked, times);
+        return times;
+    }
+
+    /// <summary>Okunan zamanlar hâlâ geçerli mi. Görevin saati geçtikten sonra Windows yeni saati yazana kadar kısa bir süre tanınır.</summary>
+    public static bool Fresh(DateTime at, IEnumerable<DateTime?> next, DateTime now) =>
+        now >= at && now - at < TimesAge && !next.Any(n => n > at && now > n.Value.AddSeconds(2));
 
     /// <summary>Windows'un kendi kaydından sonraki ve son çalışma zamanlarını okur.</summary>
     public static async Task<Dictionary<string, (DateTime? Next, DateTime? Last)>> ReadTimesAsync()

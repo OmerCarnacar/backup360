@@ -10,6 +10,7 @@
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                 <ui:ToggleSwitch x:Name="Follow" Content="Canlı izle" IsChecked="True" Margin="0,0,14,0" />
+                <ui:Button x:Name="CopyButton" Content="Günlüğü kopyala" Icon="{ui:SymbolIcon Copy24}" Margin="0,0,8,0" Click="Copy_Click" MouseLeave="Copy_Leave" />
                 <ui:Button Content="Günlük klasörü" Icon="{ui:SymbolIcon Folder24}" Click="Open_Click" />
             </StackPanel>
         </Grid>

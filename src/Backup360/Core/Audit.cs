@@ -90,6 +90,28 @@ public static class BackupAudit
         }
     }
 
+    /// <summary>
+    /// Hızlı kontrolde baştan sona okunacak yedekler: her öğenin en yenisi, o bir fark yedeğiyse dayandığı tam yedek ve daha önce
+    /// bozuk bulunanlar (boyutu tuttu diye sağlam sayılmasın).
+    /// </summary>
+    public static List<string> MustRead(IEnumerable<BackupFile> files, IEnumerable<string> present)
+    {
+        var there = present.ToHashSet(StringComparer.Ordinal);
+        var known = files.Where(f => there.Contains(f.Path)).ToList();
+        var must = known.Where(f => f.Status == Changed).Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+        var parsed = known.Select(f => (f.Path, Match: Stamped.Match(f.Path[(f.Path.LastIndexOf('/') + 1)..]))).ToList();
+        must.UnionWith(parsed.Where(x => !x.Match.Success).Select(x => x.Path));
+        foreach (var g in parsed.Where(x => x.Match.Success)
+                     .Select(x => (x.Path, Split: Differential.Split(x.Match.Groups["item"].Value), Stamp: x.Match.Groups["stamp"].Value, Ext: x.Match.Groups["ext"].Value))
+                     .GroupBy(x => x.Split.Item + "." + x.Ext, StringComparer.OrdinalIgnoreCase))
+        {
+            var newest = g.MaxBy(x => x.Stamp, StringComparer.Ordinal);
+            must.Add(newest.Path);
+            if (newest.Split.Base is { } from) must.UnionWith(g.Where(x => x.Split.Base == null && x.Stamp == from).Select(x => x.Path));
+        }
+        return must.ToList();
+    }
+
     public static async Task<BackupRunner.Outcome> RunAsync(bool deep, Action<string>? ui, CancellationToken ct)
     {
         using var gate = RunGate.TryEnter("audit");
@@ -185,7 +207,23 @@ public static class BackupAudit
             }
 
             Dictionary<string, (long Size, string Md5)> remote;
-            try { remote = await Cloud.ListHashesAsync(group.Key.Target, group.Key.Base, ct); }
+            var (read, sized) = (0, 0);
+            try
+            {
+                // Diskte parmak izi için dosya baştan sona okunur. Hızlı kontrol yalnızca geri yüklemede ilk aranacak yedekleri okur,
+                // eskilerin boyutuna bakar; önceden her hafta diskteki bütün yedekler (yüzlerce GB) okunuyordu. Tam kontrol hepsini okur.
+                var partial = !deep && Cloud.LocalRoot(group.Key.Target) != null;
+                remote = await Cloud.ListHashesAsync(group.Key.Target, group.Key.Base, ct, readFiles: !partial);
+                if (partial)
+                    foreach (var path in MustRead(group, remote.Keys))
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        log.Update(l => l.Item = path);
+                        remote[path] = (remote[path].Size, await Cloud.LocalMd5Async(group.Key.Target, Remote.Join(group.Key.Base, path), ct));
+                        read++;
+                    }
+                sized = partial ? remote.Count - read : 0;
+            }
             catch (IOException e)
             {
                 // Hedefe ulaşılamaması yedeğin kaybolduğu anlamına gelmez.
@@ -195,6 +233,8 @@ public static class BackupAudit
                 log.Write($"  Ulaşılamadı: {reason}");
                 continue;
             }
+
+            if (sized > 0) log.Write($"  {group.Key.Target}:{group.Key.Base}: en yeni {read} yedek baştan sona okundu, {sized} eski yedeğin boyutuna bakıldı (tam kontrol hepsini okur)");
 
             foreach (var f in group)
             {

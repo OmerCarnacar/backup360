@@ -46,5 +46,14 @@ public partial class LogPage
         catch (IOException) { }
     }
 
+    private void Copy_Click(object sender, RoutedEventArgs e)
+    {
+        // Pano başka bir program tarafından tutuluyorsa hata verir.
+        try { Clipboard.SetDataObject(Output.Text, true); CopyButton.Content = "Kopyalandı"; }
+        catch (System.Runtime.InteropServices.ExternalException) { CopyButton.Content = "Kopyalanamadı"; }
+    }
+
+    private void Copy_Leave(object sender, System.Windows.Input.MouseEventArgs e) => CopyButton.Content = "Günlüğü kopyala";
+
     private void Open_Click(object sender, RoutedEventArgs e) => Process.Start("explorer.exe", AppPaths.LogDir);
 }

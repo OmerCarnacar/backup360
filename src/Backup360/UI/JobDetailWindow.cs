@@ -126,7 +126,14 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         tabs.Items.Add(boardTab);
         var stepsTab = new TabItem { Header = "Adım adım", Content = new ScrollViewer { Content = new StackPanel { Children = { _stepsEmpty, _steps } }, Padding = new Thickness(0, 8, 8, 0) } };
         tabs.Items.Add(stepsTab);
-        tabs.Items.Add(new TabItem { Header = "Günlük", Content = _log });
+        var copyLog = new WUI.Button { Content = "Günlüğü kopyala", Icon = new WUI.SymbolIcon(WUI.SymbolRegular.Copy24), Margin = new Thickness(0, 8, 0, 8), HorizontalAlignment = HorizontalAlignment.Right };
+        copyLog.Click += (_, _) => copyLog.Content = _shownLog.Length == 0 ? "Günlük boş" : Copy(_shownLog) ? "Kopyalandı" : "Kopyalanamadı";
+        copyLog.MouseLeave += (_, _) => copyLog.Content = "Günlüğü kopyala";
+        var logTab = new DockPanel();
+        DockPanel.SetDock(copyLog, Dock.Top);
+        logTab.Children.Add(copyLog);
+        logTab.Children.Add(_log);
+        tabs.Items.Add(new TabItem { Header = "Günlük", Content = logTab });
         tabs.Items.Add(new TabItem { Header = "Yedekler", Content = BuildBackups() });
         tabs.Items.Add(new TabItem { Header = "Ayarlar", Content = new ScrollViewer { Content = BuildSettings(job), Padding = new Thickness(0, 8, 8, 0) } });
         if (job.Mode == "database" && job.DbEngine == "mssql")
@@ -358,9 +365,11 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         if (text != _shownLog)
         {
             var atEnd = _log.VerticalOffset + _log.ViewportHeight >= _log.ExtentHeight - 4 || _shownLog.Length == 0;
-            _log.Text = text.Length > 0 ? text : "Bu çalışmanın günlüğü bulunamadı.";
+            // Süren işte yalnızca yeni satırlar eklenir: önceden yazı baştan konuyor, kopyalamak için seçilen satırlar üç saniyede bir siliniyordu.
+            if (_shownLog.Length > 0 && text.StartsWith(_shownLog, StringComparison.Ordinal)) _log.AppendText(text[_shownLog.Length..]);
+            else _log.Text = text.Length > 0 ? text : "Bu çalışmanın günlüğü bulunamadı.";
             _shownLog = text;
-            if (atEnd) _log.ScrollToEnd();
+            if (atEnd && _log.SelectionLength == 0) _log.ScrollToEnd();
         }
     }
 

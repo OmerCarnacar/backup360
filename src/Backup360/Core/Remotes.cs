@@ -99,7 +99,8 @@ public static class Web
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new IOException("Bağlantı yanıt vermedi (zaman aşımı)."); }
     }
 
-    public static async Task CopyAsync(Stream from, Stream to, Action<long>? progress, CancellationToken ct)
+    /// <param name="hash">Doluysa kaynaktan okunan veri aynı geçişte buna da verilir; dosya parmak izi için ikinci kez okunmaz.</param>
+    public static async Task CopyAsync(Stream from, Stream to, Action<long>? progress, CancellationToken ct, System.Security.Cryptography.IncrementalHash? hash = null)
     {
         var buffer = new byte[1 << 20];
         long total = 0;
@@ -107,6 +108,7 @@ public static class Web
         {
             var read = await IdleAsync(tok => from.ReadAsync(buffer, tok).AsTask(), ct);
             if (read == 0) break;
+            hash?.AppendData(buffer, 0, read);
             await to.WriteAsync(buffer.AsMemory(0, read), ct);
             total += read;
             progress?.Invoke(total);
@@ -117,13 +119,13 @@ public static class Web
     public const string Partial = ".b360indir";
 
     /// <summary>Akışı önce geçici ada yazar; yarım kalan indirme hedef dosyayı bozmaz.</summary>
-    public static async Task SaveAsync(Stream body, string local, Action<long>? progress, DateTime? modifiedUtc, CancellationToken ct)
+    public static async Task SaveAsync(Stream body, string local, Action<long>? progress, DateTime? modifiedUtc, CancellationToken ct, System.Security.Cryptography.IncrementalHash? hash = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(local))!);
         var temp = local + Partial;
         try
         {
-            await using (var file = File.Create(temp)) await CopyAsync(body, file, progress, ct);
+            await using (var file = File.Create(temp)) await CopyAsync(body, file, progress, ct, hash);
             File.Move(temp, local, true);
         }
         finally
@@ -334,11 +336,17 @@ public sealed class LocalRemote(string root) : Remote
         return Directory.Exists(full) ? Map(new DirectoryInfo(full), name, false) : null;
     }, ct);
 
-    public override async Task UploadAsync(string local, string path, Action<long>? progress, CancellationToken ct)
+    public override Task UploadAsync(string local, string path, Action<long>? progress, CancellationToken ct) => CopyInAsync(local, path, progress, false, ct);
+
+    /// <summary>
+    /// Dosyayı hedefe kopyalar. hash açıksa büyük dosyada, kaynaktan kopyalanırken okunan verinin parmak izi döner; küçük
+    /// dosyada ve kapalıyken boş döner.
+    /// </summary>
+    public async Task<string> CopyInAsync(string local, string path, Action<long>? progress, bool hash, CancellationToken ct)
     {
         var full = Full(path);
         // Dosya zaten yerindeyse (kaynak ve hedef aynı yol) kendi üzerine kopyalanmaz.
-        if (string.Equals(Path.GetFullPath(local), Path.GetFullPath(full), StringComparison.OrdinalIgnoreCase)) return;
+        if (string.Equals(Path.GetFullPath(local), Path.GetFullPath(full), StringComparison.OrdinalIgnoreCase)) return "";
         var folder = Path.GetDirectoryName(full)!;
         if (_made.TryAdd(folder, true)) Directory.CreateDirectory(folder);
         var size = new FileInfo(local).Length;
@@ -366,10 +374,12 @@ public sealed class LocalRemote(string root) : Remote
                 throw;
             }
             progress?.Invoke(size);
-            return;
+            return "";
         }
-        await using var source = File.OpenRead(local);
-        await Web.SaveAsync(source, full, progress, File.GetLastWriteTimeUtc(local), ct);
+        using var md5 = hash ? System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.MD5) : null;
+        await using var source = new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await Web.SaveAsync(source, full, progress, File.GetLastWriteTimeUtc(local), ct, md5);
+        return md5 == null ? "" : Convert.ToHexStringLower(md5.GetHashAndReset());
     }
 
     /// <summary>Bu boyuttan büyük dosyalar ilerleme gösterebilmek için akışla kopyalanır.</summary>
