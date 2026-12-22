@@ -40,7 +40,7 @@ public static class RestoreCatalog
                 foreach (var (path, info) in await Cloud.ListHashesAsync(target, folder, ct, readFiles: false))
                 {
                     var match = Stamped.Match(path[(path.LastIndexOf('/') + 1)..]);
-                    if (!match.Success || Formats.All.All(f => f.Extension != match.Groups["ext"].Value)) continue;
+                    if (!match.Success || !Formats.Known(match.Groups["ext"].Value, job)) continue;
                     var (item, baseStamp) = Differential.Split(match.Groups["item"].Value);
                     points.Add(new RestorePoint(job, target, folder, path, true, item, match.Groups["stamp"].Value, match.Groups["ext"].Value, info.Size, info.Md5, baseStamp));
                 }

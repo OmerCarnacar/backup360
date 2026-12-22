@@ -515,7 +515,7 @@ public sealed class JobDetailWindow : WUI.FluentWindow
             if (j.DbBackupDir.Length > 0) rows.Add(("SQL yedek klasörü", j.DbBackupDir));
         }
         else rows.Add(("Kaynaklar", string.Join(Environment.NewLine, j.Sources)));
-        if (j.Mode != "mirror" && j.Mode != "sync") rows.Add(("Biçim", string.Join(", ", j.Formats) + $" · seviye {j.Level}" + (j.PasswordEnc != null ? " · parolalı" : "")));
+        if (j.Mode != "mirror" && j.Mode != "sync") rows.Add(("Biçim", string.Join(", ", j.Formats) + $" · seviye {j.Level}" + (j.PasswordEnc != null ? " · parolalı" : j.RawSql ? " · SQL Server sıkıştırdıysa arşivsiz (.bak)" : "")));
         rows.Add(("Hedefler", string.Join(Environment.NewLine, j.Targets.Select(Cloud.TargetLabel))));
         if (j.Mode != "sync") rows.Add(("Hedef klasör", j.RemoteFolder));
         rows.Add(("Zamanlama", j.Schedule.Describe()));

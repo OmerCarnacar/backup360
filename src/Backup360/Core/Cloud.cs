@@ -455,6 +455,20 @@ public static class Cloud
         return Regex.Replace(key, @"(^|/)\d{4}-\d{2}-\d{2}(?=/)", "$1", RegexOptions.CultureInvariant).Replace("//", "/").TrimStart('/');
     }
 
+    private static readonly Regex SqlKey = new(@"^(?<stem>.+_(?:FULL|DIFF|LOG))\.(?<ext>[A-Za-z0-9.]+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Kayıtlı seçimde dosyanın adı. SQL yedeği arşivden (.7z) arşivsize (.bak) ya da tersine geçince adı değişir ama aynı
+    /// yedektir: seçim ve sıra kaybolmasın diye öbür türdeki kaydı kullanılır. Kendi adı kayıtlıysa o geçerlidir.
+    /// </summary>
+    public static string KnownKey(string key, IEnumerable<string> known)
+    {
+        var names = known as IReadOnlyCollection<string> ?? known.ToList();
+        if (names.Contains(key, StringComparer.OrdinalIgnoreCase) || SqlKey.Match(key) is not { Success: true } m) return key;
+        return names.FirstOrDefault(n => SqlKey.Match(n) is { Success: true } o && o.Groups["stem"].Value.Equals(m.Groups["stem"].Value, StringComparison.OrdinalIgnoreCase)
+            && Formats.IsRaw(o.Groups["ext"].Value) != Formats.IsRaw(m.Groups["ext"].Value)) ?? key;
+    }
+
     private static async Task<long> CopyAsync(ISource source, Remote remote, string dest, bool delete, string? backupDir, IEnumerable<string> excludes,
         Action<string>? log, Action<TransferStats>? stats, CancellationToken ct, SyncChoice? choice = null)
     {
@@ -466,8 +480,10 @@ public static class Cloud
         {
             // Seçilmeyen dosya gönderilmez; hedefteki eski kopyası da silinmez. Sıradaki dosya önce gönderilir.
             var off = choice.Off.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var f in plan.Where(f => off.Contains(choice.Prefix + OrderKey(f.Rel)))) log?.Invoke($"  seçilmedi, atlandı: {f.Rel}");
-            plan = BackupRunner.InOrder(plan.Where(f => !off.Contains(choice.Prefix + OrderKey(f.Rel))), f => choice.Prefix + OrderKey(f.Rel), choice.Order);
+            var known = choice.Order.Concat(choice.Off).ToList();
+            string Key(SourceFile f) => KnownKey(choice.Prefix + OrderKey(f.Rel), known);
+            foreach (var f in plan.Where(f => off.Contains(Key(f)))) log?.Invoke($"  seçilmedi, atlandı: {f.Rel}");
+            plan = BackupRunner.InOrder(plan.Where(f => !off.Contains(Key(f))), Key, choice.Order);
         }
         var meter = new Meter(stats) { Total = plan.Sum(f => f.Size), FilesTotal = plan.Count };
         var errors = new ConcurrentQueue<string>();
@@ -755,9 +771,10 @@ public static class Cloud
     /// Saklama kuralının uygulandığı dosya: Backup360'ın ad kalıbına uyan, bu uzantıda ve (SQL Server işinde) işin
     /// kendi türünde ("_FULL", "_DIFF", "_LOG") yedek. Uymayan dosyalara kural dokunmaz; null döner.
     /// </summary>
+    /// <param name="extension">Uzantı; birlikte sayılacaklar "|" ile ayrılır (<see cref="Formats.RetentionKeys"/>).</param>
     public static BackupName? ParseBackup(string path, string extension, string? itemSuffix)
     {
-        var m = Regex.Match(path, $@"^(?:\d{{4}}-\d{{2}}-\d{{2}}/|\d{{2}}-\d{{2}}-\d{{4}}_\d{{2}}_\d{{2}}/)?(?<item>.+)_(?<stamp>\d{{8}}-\d{{6}})\.{Regex.Escape(extension)}$", RegexOptions.CultureInvariant);
+        var m = Regex.Match(path, $@"^(?:\d{{4}}-\d{{2}}-\d{{2}}/|\d{{2}}-\d{{2}}-\d{{4}}_\d{{2}}_\d{{2}}/)?(?<item>.+)_(?<stamp>\d{{8}}-\d{{6}})\.(?:{string.Join("|", extension.Split('|').Select(Regex.Escape))})$", RegexOptions.CultureInvariant);
         if (!m.Success) return null;
         var (item, baseStamp) = Differential.Split(m.Groups["item"].Value);
         // Aynı klasöre yazan başka türde SQL işlerinin (tam, fark, log) yedeklerine bu işin kuralı uygulanmaz.
@@ -848,23 +865,32 @@ public static class Cloud
         {
             var pattern = new Regex(@"^(?:\d{4}-\d{2}-\d{2}/|\d{2}-\d{2}-\d{4}_\d{2}_\d{2}/)?(?<item>.+)_(?<stamp>\d{8}-\d{6})\.(?<ext>[A-Za-z0-9.]+)$", RegexOptions.CultureInvariant);
             var files = (await r.ListTreeAsync(folder, false, ct)).Where(i => !i.IsDir).ToList();
+            // Arşivlenmemiş SQL yedeği yalnızca bu hedefe gönderildiği kayıtlıysa bizimdir; aynı klasördeki başka .bak dosyalarına dokunulmaz.
+            var raws = Db.Query("SELECT path FROM backup_files WHERE target=$t AND base=$b AND (path LIKE '%.bak' OR path LIKE '%.trn')", x => x.GetString(0), ("$t", target), ("$b", folder))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             // Tam, fark ve log yedekleri aynı klasörde durur: en yeni tam yedekten sonraki loglar yer açmak için de silinmez.
             var fulls = NewestFulls(files.Select(i => i.Path));
             var candidates = files
                 .Select(i => (i.Path, i.Size, Match: pattern.Match(i.Path)))
-                .Where(x => x.Match.Success)
+                .Where(x => x.Match.Success && (!Formats.IsRaw(x.Match.Groups["ext"].Value) || raws.Contains(x.Path)))
                 .Where(x => NeededFrom(x.Match.Groups["item"].Value, fulls) is not { } from || string.CompareOrdinal(x.Match.Groups["stamp"].Value, from) < 0)
                 .Select(x =>
                 {
                     var (item, baseStamp) = Differential.Split(x.Match.Groups["item"].Value);
-                    return (x.Path, x.Size, Item: item + "." + x.Match.Groups["ext"].Value, Stamp: x.Match.Groups["stamp"].Value, Base: baseStamp);
+                    var ext = x.Match.Groups["ext"].Value;
+                    return (x.Path, x.Size, Item: item + "." + ext, Stamp: x.Match.Groups["stamp"].Value, Base: baseStamp, Name: item, Raw: Formats.IsRaw(ext));
                 })
+                .ToList();
+            // Öğenin yedeği artık öbür türde (arşivli ya da arşivsiz) alınıyorsa bu türün en yenisi de eski bir yedektir.
+            bool Superseded(string name, bool raw, string stamp) => candidates.Any(x => x.Raw != raw && string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase) && string.CompareOrdinal(x.Stamp, stamp) > 0);
+            var ordered = candidates
                 .Where(x => itemSuffix == null || Regex.IsMatch(x.Item, Regex.Escape(itemSuffix) + @"\.[A-Za-z0-9.]+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                 .GroupBy(x => x.Item, StringComparer.OrdinalIgnoreCase)
                 .SelectMany(g =>
                 {
                     var list = g.OrderByDescending(x => x.Stamp, StringComparer.Ordinal).ToList();
-                    var drop = new HashSet<int>(Enumerable.Range(1, Math.Max(0, list.Count - 1))
+                    var first = raws.Count > 0 && Superseded(list[0].Name, list[0].Raw, list[0].Stamp) ? 0 : 1;
+                    var drop = new HashSet<int>(Enumerable.Range(first, Math.Max(0, list.Count - first))
                         .Where(i => lastDue == null || string.CompareOrdinal(list[i].Stamp[..8], lastDue) <= 0));
                     Differential.ProtectBases(list.Select(x => (x.Stamp, x.Base)).ToList(), drop);
                     return drop.Select(i => list[i]);
@@ -874,7 +900,7 @@ public static class Cloud
                 .ToList();
 
             var deleted = new List<string>();
-            foreach (var x in candidates)
+            foreach (var x in ordered)
             {
                 if (Enough()) break;
                 ct.ThrowIfCancellationRequested();

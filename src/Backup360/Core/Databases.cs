@@ -470,6 +470,7 @@ public static class MsSql
     /// </summary>
     public static async Task<bool> IsCompressedAsync(Job j, string path, CancellationToken ct)
     {
+        if (CompressedOverride is { } known) return known;
         await using var c = await OpenAsync(j, ct);
         await using var cmd = new SqlCommand("RESTORE HEADERONLY FROM DISK = @p", c) { CommandTimeout = 300 };
         cmd.Parameters.AddWithValue("@p", path);
@@ -616,6 +617,9 @@ public static class MsSql
         }
         catch (SqlException) { }
     }
+
+    /// <summary>Testler için: LocalDB yedeği sıkıştıramaz, sıkıştırılmış sayılması gereken yollar böyle sınanır.</summary>
+    public static bool? CompressedOverride { get; set; }
 
     public static Task VerifyAsync(Job j, string path, Action<int>? percent, CancellationToken ct) =>
         RunWithProgressAsync(j, "RESTORE VERIFYONLY FROM DISK = @p WITH CHECKSUM", path, percent, ct);

@@ -49,6 +49,7 @@ public partial class JobEditorWindow
         UsePassword.IsChecked = job.PasswordEnc != null;
         Password.PlaceholderText = job.PasswordEnc != null ? "Değiştirmek için yazın" : "Parola";
         LowImpact.IsChecked = job.LowImpact;
+        RawSql.IsChecked = job.RawSql;
 
         for (var i = 0; i < targets.Count; i++)
             Targets.Children.Add(new CheckBox { Content = new TextBlock { Text = $"{targets[i].Name}  ({targets[i].TypeLabel})" }, Tag = targets[i].Name, IsChecked = job.Id == 0 ? i == 0 : job.Targets.Contains(targets[i].Name), Margin = new Thickness(0, 2, 0, 2) });
@@ -237,6 +238,8 @@ public partial class JobEditorWindow
         DbUser.IsEnabled = DbPassword.IsEnabled = login;
         DbAll.IsEnabled = !fileBased;
         DbList.IsEnabled = fileBased || DbAll.IsChecked != true;
+        RawSql.Visibility = db && mssql ? Visibility.Visible : Visibility.Collapsed;
+        RawSql.IsEnabled = db && mssql && UsePassword.IsChecked != true;
         SqlOptions.Visibility = mssql ? Visibility.Visible : Visibility.Collapsed;
         DbCopyOnly.IsEnabled = DbRestoreTest.IsEnabled = DbType.SelectedIndex == 0;
     }
@@ -405,6 +408,7 @@ public partial class JobEditorWindow
             _job.Formats = Formats.Children.OfType<CheckBox>().Where(c => c.IsChecked == true).Select(c => (string)c.Tag).ToList();
             _job.Level = (int)Level.Value;
             _job.LowImpact = LowImpact.IsChecked == true;
+            _job.RawSql = RawSql.IsChecked == true && RawSql.IsEnabled;
             if (UsePassword.IsChecked != true) _job.PasswordEnc = null;
             else if (Password.Password.Length > 0) _job.PasswordEnc = Secrets.Protect(Password.Password);
             else if (_job.PasswordEnc == null) throw new ArgumentException("Parolayı yazın veya parola seçeneğini kapatın.");

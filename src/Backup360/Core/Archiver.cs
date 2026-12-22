@@ -6,7 +6,7 @@ using ZstdSharp.Unsafe;
 
 namespace Backup360.Core;
 
-public enum Engine { SevenZip, TarThen7z, TarZstd, Rar }
+public enum Engine { SevenZip, TarThen7z, TarZstd, Rar, Raw }
 
 public sealed record FormatDef(string Key, string Label, Engine Engine, string SevenZipType, bool Password, bool Level)
 {
@@ -28,8 +28,37 @@ public static class Formats
         new("wim",     "wim (Windows imajı)",               Engine.SevenZip,  "wim",   false, false),
     };
 
+    /// <summary>
+    /// Arşivlenmeden gönderilen SQL Server yedekleri: tam ve fark (.bak), log (.trn). Seçilebilir biçim değildir, işin
+    /// "7z'ye koymadan gönder" seçeneğiyle kullanılır; geri yükleme ve denetim tanır.
+    /// </summary>
+    public static readonly IReadOnlyList<FormatDef> Raw = new FormatDef[]
+    {
+        new("bak", "bak (SQL Server yedeği)", Engine.Raw, "", false, false),
+        new("trn", "trn (SQL Server log yedeği)", Engine.Raw, "", false, false),
+    };
+
+    public static bool IsRaw(string extension) => Raw.Any(f => f.Extension.Equals(extension, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>İşin hedefinde bu uzantı bir yedek midir. Arşivlenmemiş yedek yalnızca SQL Server işinde olur.</summary>
+    public static bool Known(string extension, Job job) =>
+        All.Any(f => f.Extension == extension) || (job.Mode == "database" && job.DbEngine == "mssql" && IsRaw(extension));
+
+    /// <summary>
+    /// Saklama kuralının birlikte sayacağı uzantılar ("7z" ya da "7z|bak"). İş yedeği arşivlemeden gönderiyorsa ya da daha önce
+    /// göndermişse iki tür aynı öğenin yedeğidir: seçenek değişince eski türün son yedeği hedefte sonsuza dek kalmasın.
+    /// </summary>
+    public static IReadOnlyList<string> RetentionKeys(Job job)
+    {
+        var keys = job.Formats.Select(f => Get(f).Extension).Distinct().ToList();
+        if (job.Mode != "database" || job.DbEngine != "mssql" || !(job.RawSql || Db.HasRawBackups(job.Id))) return keys;
+        return keys.Select(k => k + "|" + RawExtension(job)).ToList();
+    }
+
+    public static string RawExtension(Job job) => job.DbType == "log" ? "trn" : "bak";
+
     public static FormatDef Get(string key) =>
-        All.FirstOrDefault(f => f.Key == key) ?? throw new ArgumentException($"Bilinmeyen format: {key}");
+        All.Concat(Raw).FirstOrDefault(f => f.Key == key) ?? throw new ArgumentException($"Bilinmeyen format: {key}");
 
     public static bool IsAvailable(FormatDef f) => f.Engine != Engine.Rar || Tools.Rar() != null;
 }
@@ -396,6 +425,11 @@ public static class Archiver
     public static async Task ExtractAsync(FormatDef f, string path, string destination, string? password, CancellationToken ct, Action<int>? percent = null)
     {
         Directory.CreateDirectory(destination);
+        if (f.Engine == Engine.Raw)
+        {
+            await Task.Run(() => File.Move(path, Path.Combine(destination, Path.GetFileName(path))), ct);
+            return;
+        }
         if (f.Engine == Engine.TarZstd)
         {
             await Task.Run(() =>
@@ -438,6 +472,9 @@ public static class Archiver
     {
         switch (f.Engine)
         {
+            case Engine.Raw:
+                VerifySqlHeader(path);
+                return;
             case Engine.TarZstd:
                 await Task.Run(() => VerifyZstd(path, ct), ct);
                 return;
@@ -465,6 +502,19 @@ public static class Archiver
                 return;
             }
         }
+    }
+
+    /// <summary>
+    /// Arşivlenmemiş SQL Server yedeği. İçeriği SQL Server alırken CHECKSUM ve RESTORE VERIFYONLY ile doğrulamıştır, sonrasını
+    /// parmak izi korur; burada dosyanın gerçekten bir SQL Server yedeği olduğuna bakılır.
+    /// </summary>
+    private static void VerifySqlHeader(string path)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var head = new byte[8];
+        var read = file.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+        var text = Encoding.ASCII.GetString(head, 0, read);
+        if (text != "MSSQLBAK" && !text.StartsWith("TAPE", StringComparison.Ordinal)) throw new IOException("Dosya bir SQL Server yedeği değil ya da başı bozulmuş.");
     }
 
     private static void VerifyZstd(string path, CancellationToken ct)

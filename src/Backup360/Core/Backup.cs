@@ -785,6 +785,14 @@ public static class BackupRunner
         run.Board.CompressionFinished();
         try { await Task.WhenAll(workers); }
         catch (OperationCanceledException) when (failure != null) { }
+        finally
+        {
+            // Durdurulan işte sırada kalan arşivlenmemiş yedek SQL Server'ın yedek klasöründedir, çalışma klasörüyle silinmez.
+            while (run.Queue.Reader.TryRead(out var left))
+                if (left.Format.Engine != Engine.Raw) continue;
+                else if (IsSqlLog(run.Job)) PendingLogs.Rescue(run.Job, left.File, run.Log.Write);
+                else TryDelete(left.File);
+        }
         failure?.Throw();
     }
 
@@ -799,7 +807,7 @@ public static class BackupRunner
         if (job.Keep <= 0 && job.KeepDays <= 0 && !job.OnePerDay) return;
         var deleted = 0;
         foreach (var target in job.Targets)
-            foreach (var extension in job.Formats.Select(f => Formats.Get(f).Extension).Distinct())
+            foreach (var extension in Formats.RetentionKeys(job))
             {
                 try { deleted += await Cloud.ApplyRetentionAsync(target, run.BaseFolder, extension, job.Keep, job.KeepDays, run.Log.Write, ct, job.OnePerDay, RetentionSuffix(job)); }
                 catch (OperationCanceledException) { throw; }
@@ -852,7 +860,7 @@ public static class BackupRunner
     {
         var (job, log) = (run.Job, run.Log);
         var request = new ArchiveRequest(item.Paths, job.Excludes, Path.Combine(run.Work, $"{item.Name}_{item.Stamp ?? run.Stamp}"), job.Level, run.Password, job.LowImpact, item.Compressed);
-        var tracker = new ItemTracker(job, item, job.Formats.Count);
+        var tracker = new ItemTracker(job, item, SendsRaw(run, item) ? 1 : job.Formats.Count);
         string? stage = null;
         try
         {
@@ -902,6 +910,23 @@ public static class BackupRunner
     private static async Task CompressFormatsAsync(ItemRun run, Item item, ArchiveRequest request, ItemTracker tracker, CancellationToken ct)
     {
         var (job, log) = (run.Job, run.Log);
+        if (SendsRaw(run, item))
+        {
+            // Tek dosya bütün biçimlerin yerine gider.
+            run.Step += job.Formats.Count;
+            var step = run.Step;
+            log.Update(l => { l.Step = step; l.Steps = run.Steps; });
+            var raw = Formats.Get(Formats.RawExtension(job));
+            var name = $"{item.Name}.{raw.Key}";
+            log.Write($"[{name}] SQL Server zaten sıkıştırdı, arşive konmadan gönderiliyor");
+            var ready = new Packed(item, raw, name, item.Paths[0], tracker);
+            if (!run.Queue.Writer.TryWrite(ready))
+            {
+                Stage(log, "upload", "Gönderim sırası bekleniyor");
+                await run.Queue.Writer.WriteAsync(ready, ct);
+            }
+            return;
+        }
         foreach (var key in job.Formats)
         {
             run.Step++;
@@ -944,6 +969,13 @@ public static class BackupRunner
             }
         }
     }
+
+    /// <summary>
+    /// SQL Server'ın sıkıştırdığı yedek 7z'ye konmadan mı gönderilecek. 7z onu küçültmez, yalnızca bir kez daha kopyalayıp okur.
+    /// Parolalı işte konur: parolayı arşiv taşır, dosya şifresiz gitmemeli.
+    /// </summary>
+    private static bool SendsRaw(ItemRun run, Item item) =>
+        run.Job.RawSql && item.Compressed && run.Password == null && run.Job.Mode == "database" && run.Job.DbEngine == "mssql" && item.Paths.Count == 1;
 
     private static bool IsSqlLog(Job job) => job.Mode == "database" && job.DbEngine == "mssql" && job.DbType == "log";
 
@@ -1073,8 +1105,10 @@ public static class BackupRunner
                     await run.Retention.WaitAsync(ct);
                     try
                     {
-                        await AfterSendAsync(run, $"{target} hedefinde eski yedekler silinemedi", () =>
-                            Cloud.ApplyRetentionAsync(target, run.BaseFolder, p.Format.Extension, job.Keep, job.KeepDays, log.Write, ct, job.OnePerDay, RetentionSuffix(job)));
+                        // Arşivlenmeden gönderilen yedek her biçimin yerine geçer; arşiv yalnızca kendi biçiminin kuralını çalıştırır.
+                        foreach (var extension in Formats.RetentionKeys(job).Where(k => k.Split('|').Contains(p.Format.Extension)))
+                            await AfterSendAsync(run, $"{target} hedefinde eski yedekler silinemedi", () =>
+                                Cloud.ApplyRetentionAsync(target, run.BaseFolder, extension, job.Keep, job.KeepDays, log.Write, ct, job.OnePerDay, RetentionSuffix(job)));
                     }
                     finally { run.Retention.Release(); }
                 }
@@ -1093,7 +1127,9 @@ public static class BackupRunner
                 run.Board.Remove(p.Label);
                 // SQL Server, log yedeğinin içeriğini bir daha vermez: gönderilemeyen dosya saklanır, sonraki çalışmada gönderilir.
                 if (!ok && verified && IsSqlLog(job)) keptPending = PendingLogs.Keep(job, p.Item.DateFolder, file, log.Write);
-                if (!keepLocal) TryDelete(file);
+                // Arşivlenmemiş log yedeğinin başka kopyası yoktur: gönderilemedi ve saklanamadıysa silinmez, ham dosya olarak bekletilir.
+                if (!ok && !keptPending && p.Format.Engine == Engine.Raw && IsSqlLog(job)) PendingLogs.Rescue(job, file, log.Write);
+                else if (!keepLocal) TryDelete(file);
             }
             // Doğrulanmış arşiv saklandıysa log parçası kaybolmadı: ham dosyanın ayrıca korunmasına gerek yok.
             p.Tracker.Done(ok || keptPending);
@@ -1234,10 +1270,10 @@ public static class BackupRunner
                 }
                 var compress = false;
                 // SQL Server kendi sıkıştırmasını 7-Zip'ten çok daha az işlemciyle yapar; SQL Server makinesinde her zaman kullanılır.
-                if (job.LowImpact || CpuLimit.SqlServerHere)
+                if (job.LowImpact || job.RawSql || CpuLimit.SqlServerHere)
                 {
                     compress = await Patient("sunucu sürümü", () => MsSql.SupportsCompressionAsync(job, ct));
-                    log.Write((job.LowImpact ? "  Düşük etki modu açık" : "  SQL Server bu makinede çalışıyor") +
+                    log.Write((job.LowImpact ? "  Düşük etki modu açık" : CpuLimit.SqlServerHere ? "  SQL Server bu makinede çalışıyor" : "  Yedek 7z'ye konmadan gönderilecek") +
                         (compress ? "; SQL Server yedeği sunucuda sıkıştırılıyor." : "; bu SQL Server sürümü (Express) yedek sıkıştırmayı desteklemiyor, sunucuda sıkıştırılmadan alınıyor."));
                 }
                 var logs = new Dictionary<string, MsSql.LogState>();
@@ -1509,8 +1545,9 @@ public static class BackupRunner
                     var raw = file;
                     // Log yedeğinin ham dosyası, arşivi doğrulanıp gönderilene ya da saklanana dek tutulur.
                     Action<bool>? settled = IsSqlLog(run.Job) ? ok => SettleRawLog(run, raw, ok) : null;
-                    await CompressItemAsync(run, new Item(name, new List<string> { file }, today, null, Compressed: compressed, Settled: settled), ct);
-                    handed = settled != null;
+                    var item = new Item(name, new List<string> { file }, today, null, Compressed: compressed, Settled: settled);
+                    await CompressItemAsync(run, item, ct);
+                    handed = settled != null || SendsRaw(run, item);   // arşivlenmeyen dosyayı gönderen siler
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception e) when (e is not OutOfMemoryException)

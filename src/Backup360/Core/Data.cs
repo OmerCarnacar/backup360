@@ -89,6 +89,11 @@ public sealed class Job
     public int AlertHours { get; set; }
     /// <summary>Düşük etki modu: 7-Zip düşük öncelikle ve çekirdeklerin yarısıyla çalışır, SQL Server yedeği sunucuda sıkıştırılır.</summary>
     public bool LowImpact { get; set; }
+    /// <summary>
+    /// SQL Server'ın zaten sıkıştırdığı yedek (.bak, .trn) arşive konmadan, olduğu gibi gönderilir. Parolalı işte ve SQL Server'ın
+    /// sıkıştıramadığı yedekte (Express) uygulanmaz, seçili biçim kullanılır. Kapalı: her yedek arşivlenir (önceki davranış).
+    /// </summary>
+    public bool RawSql { get; set; }
 }
 
 public sealed class MoveRule
@@ -175,6 +180,13 @@ public static class Db
 
     public static void ForgetBackup(string target, string folder, string path) =>
         Exec("DELETE FROM backup_files WHERE target=$t AND base=$b AND path=$p", ("$t", target), ("$b", folder), ("$p", path));
+
+    /// <summary>İşin arşivlenmeden gönderilmiş SQL yedeği (.bak, .trn) kaydı var mı.</summary>
+    public static bool HasRawBackups(long jobId)
+    {
+        try { return Query("SELECT 1 FROM backup_files WHERE job_id=$j AND (path LIKE '%.bak' OR path LIKE '%.trn') LIMIT 1", _ => 1, ("$j", jobId)).Count > 0; }
+        catch (SqliteException) { return false; }
+    }
 
     public static void ForgetMissingBackups() => Exec("DELETE FROM backup_files WHERE status='missing'");
 

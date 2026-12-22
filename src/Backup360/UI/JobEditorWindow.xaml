@@ -90,6 +90,8 @@
                         <Slider x:Name="Level" Minimum="1" Maximum="9" IsSnapToTickEnabled="True" TickFrequency="1" TickPlacement="BottomRight" ValueChanged="Level_Changed" />
                         <CheckBox x:Name="UsePassword" Content="Arşivi parola ile şifrele (7z, zip, rar)" Margin="0,16,0,8" Checked="AnyChanged" Unchecked="AnyChanged" />
                         <ui:PasswordBox x:Name="Password" />
+                        <CheckBox x:Name="RawSql" Content="SQL Server yedeğini 7z'ye koymadan gönder (.bak), daha hızlı" Margin="0,16,0,0"
+                                  ToolTip="SQL Server yedeği zaten sıkıştırdığı için 7z küçültmez, yalnızca süre ekler. Parolalı işte kullanılamaz: parolayı arşiv taşır. SQL Server sıkıştıramıyorsa (Express) seçili biçim kullanılır. Eski yedekler açılmaya devam eder." />
                         <CheckBox x:Name="LowImpact" Content="Düşük etki modu: sunucuyu yavaşlatmadan yedekle" Margin="0,16,0,0" />
                         <TextBlock Style="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="28,2,0,0"
                                    Text="Sıkıştırma işlemci çekirdeklerinin yarısıyla, arşiv doğrulama sekizde biriyle çalışır; Ayarlar'daki çekirdek sınırı daha düşükse o geçerlidir. SQL Server yedeği sunucuda sıkıştırılarak alınır (Express sürümü hariç), diske daha az yazılır. Yedek biraz daha uzun sürebilir." />

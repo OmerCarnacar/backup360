@@ -66,7 +66,7 @@ public static class BackupAudit
         var ext = name.Groups["ext"].Value;
 
         var copies = present.Select(p => Stamped.Match(p[(p.LastIndexOf('/') + 1)..]))
-            .Where(m => m.Success && m.Groups["ext"].Value == ext)
+            .Where(m => m.Success && (m.Groups["ext"].Value == ext || Formats.IsRaw(m.Groups["ext"].Value) != Formats.IsRaw(ext)))
             .Select(m => (Split: Differential.Split(m.Groups["item"].Value), Stamp: m.Groups["stamp"].Value))
             .Where(x => string.Equals(x.Split.Item, item, StringComparison.OrdinalIgnoreCase))
             .ToList();
@@ -85,7 +85,7 @@ public static class BackupAudit
             if (known.Contains(path)) continue;
             var name = path[(path.LastIndexOf('/') + 1)..];
             var match = Stamped.Match(name);
-            if (!match.Success || Formats.All.All(f => f.Extension != match.Groups["ext"].Value)) continue;
+            if (!match.Success || !(Formats.IsRaw(match.Groups["ext"].Value) ? job.RawSql : Formats.Known(match.Groups["ext"].Value, job))) continue;
             Db.RecordBackup(target, folder, path, job.Id, job.Name, info.Size, info.Md5);
         }
     }

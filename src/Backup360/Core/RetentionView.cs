@@ -29,7 +29,7 @@ public static class RetentionView
     {
         if (Cloud.LocalRoot(target) is not { } root) return null;
         var dir = Path.GetFullPath(Path.Combine(root, Cloud.JobFolder(job).Replace('/', Path.DirectorySeparatorChar)));
-        return new Rules(job, dir, job.Formats.Select(f => Formats.Get(f).Extension).Distinct().ToArray(), BackupRunner.RetentionSuffix(job));
+        return new Rules(job, dir, Formats.RetentionKeys(job).ToArray(), BackupRunner.RetentionSuffix(job));
     }
 
     public static List<RetentionReport> Read(Job job, IEnumerable<Job>? jobs = null, DateTime? now = null,

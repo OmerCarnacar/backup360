@@ -98,7 +98,8 @@ public sealed class ItemPickerWindow : WUI.FluentWindow
     private void Fill(IReadOnlyList<string> off, IReadOnlyList<string> order)
     {
         var hidden = off.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var choices = BackupRunner.InOrder(_load(EachFile), c => c.Name, order);
+        var known = order.Concat(off).ToList();
+        var choices = BackupRunner.InOrder(_load(EachFile), c => Cloud.KnownKey(c.Name, known), order);
         _list.Items.Clear();
         foreach (var c in choices)
         {
@@ -107,7 +108,7 @@ public sealed class ItemPickerWindow : WUI.FluentWindow
             DockPanel.SetDock(when, Dock.Right);
             row.Children.Add(when);
             // Metin düz yazı olarak verilir: dize olarak verilince WPF ilk alt çizgiyi kısayol işareti sayıp siliyordu.
-            row.Children.Add(new CheckBox { Content = new TextBlock { Text = c.Label }, IsChecked = !hidden.Contains(c.Name) });
+            row.Children.Add(new CheckBox { Content = new TextBlock { Text = c.Label }, IsChecked = !hidden.Contains(Cloud.KnownKey(c.Name, known)) });
             _list.Items.Add(row);
         }
         _empty.Visibility = choices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;

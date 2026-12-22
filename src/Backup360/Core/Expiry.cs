@@ -27,7 +27,7 @@ public static class Expiry
             if (running.Contains(job.Id)) continue;
             var folder = Cloud.JobFolder(job);
             foreach (var target in job.Targets.Where(t => Cloud.LocalRoot(t) != null))
-                foreach (var extension in job.Formats.Select(f => Formats.Get(f).Extension).Distinct())
+                foreach (var extension in Formats.RetentionKeys(job))
                 {
                     try
                     {
