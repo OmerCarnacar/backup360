@@ -1,3 +1,18 @@
+## 2026.12.22.1343
+
+### Düzeltildi
+- Silinen işin numarası yeni işe verilebiliyor, yeni iş eskisinin geçmişini ve bekleyen log yedeklerini devralabiliyordu. Numaralar artık yeniden kullanılmaz
+- Yerel diske ya da ağ klasörüne yazılan yedek, diske işlenmeden bitmiş sayılıyordu; elektrik kesilirse son adıyla bozuk dosya kalabilirdi. Artık önce diske işlenir
+- Gönderilemeyen log yedeği saklanırken yarım kalan kopya sonraki çalışmada gönderilebiliyordu
+- Taşıma kuralı ile başlangıç listesi ayrı kaydediliyordu; arada kesilirse "yalnızca yeni dosyalar" kuralı eski dosyaları da taşıyabilirdi
+- Aynı anda çalışan iki görev aynı sorunu iki kez kaydedip bildirebiliyordu; aynı anda denenen yanlış parolaların bazıları sayılmıyordu
+- Silinen işin açık sorunları Sorunlar sayfasında kalıyordu
+- Yeniden adlandırılan iş, Yedek Sağlığı ve Sorunlar sayfalarında eski adıyla görünüyordu
+
+### Değişti
+- Birden çok adımlı kayıtlar tek işlemde yazılır: ya hepsi yazılır ya hiçbiri
+- Ayar veritabanı ilk açılışta yeni şemaya geçirilir, işe bağlı kayıtlar yabancı anahtarla korunur. Kayıtlar korunur; önceki sürüm de bu veritabanını açabilir
+
 ## 2026.12.22.1053
 
 ### Düzeltildi
