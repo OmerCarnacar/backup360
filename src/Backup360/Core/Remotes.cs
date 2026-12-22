@@ -119,13 +119,15 @@ public static class Web
     public const string Partial = ".b360indir";
 
     /// <summary>Akışı önce geçici ada yazar; yarım kalan indirme hedef dosyayı bozmaz.</summary>
-    public static async Task SaveAsync(Stream body, string local, Action<long>? progress, DateTime? modifiedUtc, CancellationToken ct, System.Security.Cryptography.IncrementalHash? hash = null)
+    public static async Task SaveAsync(Stream body, string local, Action<long>? progress, DateTime? modifiedUtc, CancellationToken ct, System.Security.Cryptography.IncrementalHash? hash = null, bool durable = false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(local))!);
         var temp = local + Partial;
         try
         {
             await using (var file = File.Create(temp)) await CopyAsync(body, file, progress, ct, hash);
+            // Yedek diske işlenmeden adı verilmez: elektrik kesilirse son adla boş ya da yarım dosya kalmaz.
+            if (durable) await Task.Run(() => AtomicFile.Flush(temp), ct);
             File.Move(temp, local, true);
         }
         finally
@@ -336,13 +338,14 @@ public sealed class LocalRemote(string root) : Remote
         return Directory.Exists(full) ? Map(new DirectoryInfo(full), name, false) : null;
     }, ct);
 
-    public override Task UploadAsync(string local, string path, Action<long>? progress, CancellationToken ct) => CopyInAsync(local, path, progress, false, ct);
+    public override Task UploadAsync(string local, string path, Action<long>? progress, CancellationToken ct) => CopyInAsync(local, path, progress, false, false, ct);
 
     /// <summary>
     /// Dosyayı hedefe kopyalar. hash açıksa büyük dosyada, kaynaktan kopyalanırken okunan verinin parmak izi döner; küçük
-    /// dosyada ve kapalıyken boş döner.
+    /// dosyada ve kapalıyken boş döner. durable: yedek arşivi diske işlenmeden bitmiş sayılmaz (yerel kopyası sonra silinir);
+    /// binlerce küçük dosyalı eşitlemede kapalıdır, kaynak zaten yerinde durur.
     /// </summary>
-    public async Task<string> CopyInAsync(string local, string path, Action<long>? progress, bool hash, CancellationToken ct)
+    public async Task<string> CopyInAsync(string local, string path, Action<long>? progress, bool hash, bool durable, CancellationToken ct)
     {
         var full = Full(path);
         // Dosya zaten yerindeyse (kaynak ve hedef aynı yol) kendi üzerine kopyalanmaz.
@@ -360,6 +363,7 @@ public sealed class LocalRemote(string root) : Remote
             try
             {
                 File.Copy(local, temp, true);
+                if (durable) await Task.Run(() => AtomicFile.Flush(temp), ct);
                 try { File.Move(temp, full, true); }
                 catch (UnauthorizedAccessException) when (File.Exists(full))
                 {
@@ -378,7 +382,7 @@ public sealed class LocalRemote(string root) : Remote
         }
         using var md5 = hash ? System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.MD5) : null;
         await using var source = new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        await Web.SaveAsync(source, full, progress, File.GetLastWriteTimeUtc(local), ct, md5);
+        await Web.SaveAsync(source, full, progress, File.GetLastWriteTimeUtc(local), ct, md5, durable);
         return md5 == null ? "" : Convert.ToHexStringLower(md5.GetHashAndReset());
     }
 
@@ -453,12 +457,15 @@ public static class TargetStore
         d.Pin = seen;
         try
         {
-            if (d.Name.Length > 0 && Load(d.Name) is { } stored && stored.Pin.Length == 0 && stored.Type == d.Type
-                && string.Equals(stored.Host.Trim(), d.Host.Trim(), StringComparison.OrdinalIgnoreCase) && stored.Port == d.Port)
+            Db.Atomic(() =>
             {
-                stored.Pin = seen;
-                Save(stored);
-            }
+                if (d.Name.Length > 0 && Load(d.Name) is { } stored && stored.Pin.Length == 0 && stored.Type == d.Type
+                    && string.Equals(stored.Host.Trim(), d.Host.Trim(), StringComparison.OrdinalIgnoreCase) && stored.Port == d.Port)
+                {
+                    stored.Pin = seen;
+                    Save(stored);
+                }
+            });
         }
         catch (Exception e) when (e is IOException or Microsoft.Data.Sqlite.SqliteException or System.Security.Cryptography.CryptographicException) { }
         return true;
@@ -466,12 +473,12 @@ public static class TargetStore
 
     public const string PinChanged = "Sunucunun kimliği (parmak izi) ilk bağlantıdakinden farklı; araya giren biri olabilir, bağlanılmadı. Sunucu gerçekten değiştiyse (yeniden kurulum, yeni sertifika) hedefi Hedefler sayfasında aynı adla yeniden tanımlayın.";
 
-    public static void SaveToken(string name, string token)
+    public static void SaveToken(string name, string token) => Db.Atomic(() =>
     {
         if (Load(name) is not { } d) return;
         d.Token = token;
         Save(d);
-    }
+    });
 
     /// <summary>
     /// Önceki sürümlerin hedef dosyasını bir kez okur. Klasör hedefleri aktarılır; bulut hesapları

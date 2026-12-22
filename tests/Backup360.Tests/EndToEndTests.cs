@@ -446,7 +446,7 @@ public class MoveTests
         using var s = new Sandbox();
         var r = Rule(s);
         File.WriteAllText(Path.Combine(r.Source, "eski.txt"), "onceden vardi");
-        MoveEngine.CaptureBaseline(r);
+        MoveEngine.SaveRule(r, true);
 
         Directory.CreateDirectory(Path.Combine(r.Source, "alt"));
         File.WriteAllText(Path.Combine(r.Source, "alt", "yeni ğ.txt"), "yeni");
@@ -466,7 +466,7 @@ public class MoveTests
         var r = Rule(s);
         var f = Path.Combine(r.Source, "a.txt");
         File.WriteAllText(f, "1");
-        MoveEngine.CaptureBaseline(r);
+        MoveEngine.SaveRule(r, true);
         Assert.Equal(0, (await MoveEngine.RunAsync(r.Id, null, default)).Moved);
         File.WriteAllText(f, "degisti");
         Assert.Equal(1, (await MoveEngine.RunAsync(r.Id, null, default)).Moved);

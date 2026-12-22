@@ -84,27 +84,28 @@ public static class MoveEngine
         return new DirectoryInfo(r.Source).EnumerateFiles("*", options);
     }
 
-    /// <summary>"Yalnızca yeni dosyalar" için kuralın başladığı andaki klasör içeriğini kaydeder.</summary>
-    public static void CaptureBaseline(MoveRule r)
+    /// <summary>
+    /// Kuralı ve başlangıç içeriğini birlikte kaydeder. Önceden iki ayrı adımdı: arada program kapanırsa ya da görev
+    /// çalışırsa "yalnızca yeni dosyalar" kuralı klasördeki eski dosyaları da yeni sanıp taşıyabilirdi.
+    /// </summary>
+    public static void SaveRule(MoveRule r, bool baseline)
     {
-        using var c = Db.Open();
-        using var tx = c.BeginTransaction();
-        using (var del = Db.Command(c, "DELETE FROM rule_baseline WHERE rule_id=$r", ("$r", r.Id))) { del.Transaction = tx; del.ExecuteNonQuery(); }
-        if (r.OnlyNew && Directory.Exists(r.Source))
+        var files = baseline ? Snapshot(r) : null;   // klasör taraması veritabanı kilidinin dışında
+        var id = r.Id;
+        try
         {
-            using var ins = Db.Command(c, "INSERT OR REPLACE INTO rule_baseline(rule_id,rel_path,size,mtime) VALUES($r,$p,$s,$m)",
-                ("$r", r.Id), ("$p", ""), ("$s", 0L), ("$m", 0L));
-            ins.Transaction = tx;
-            foreach (var f in Enumerate(r))
+            Db.Atomic(() =>
             {
-                ins.Parameters["$p"].Value = RelativeKey(r.Source, f.FullName);
-                ins.Parameters["$s"].Value = f.Length;
-                ins.Parameters["$m"].Value = f.LastWriteTimeUtc.Ticks;
-                ins.ExecuteNonQuery();
-            }
+                Db.Save(r);
+                if (files != null) Db.ReplaceBaseline(r.Id, files);
+            });
         }
-        tx.Commit();
+        catch { r.Id = id; throw; }   // geri alınan kaydın numarası kuralda kalmasın
     }
+
+    /// <summary>"Yalnızca yeni dosyalar" için kuralın başladığı andaki klasör içeriği.</summary>
+    private static List<(string Path, long Size, long Mtime)> Snapshot(MoveRule r) =>
+        r.OnlyNew && Directory.Exists(r.Source) ? Enumerate(r).Select(f => (RelativeKey(r.Source, f.FullName), f.Length, f.LastWriteTimeUtc.Ticks)).ToList() : new();
 
     private static Dictionary<string, (long Size, long Mtime)> LoadBaseline(long ruleId)
     {
@@ -159,18 +160,10 @@ public static class MoveEngine
             File.Move(source, target, overwrite);
             return;
         }
-        var temp = target + ".b360tmp";
-        try
+        AtomicFile.Copy(source, target, overwrite, temp =>
         {
-            File.Copy(source, temp, true);
             if (!Hash(source).SequenceEqual(Hash(temp))) throw new IOException("Kopya doğrulanamadı.");
-            File.Move(temp, target, overwrite);
-        }
-        catch
-        {
-            try { File.Delete(temp); } catch (IOException) { }
-            throw;
-        }
+        });
         File.Delete(source);
     }
 
@@ -441,8 +434,7 @@ public static class TaskPlanner
 
     public static async Task SaveAuditAsync(Schedule schedule, bool deep)
     {
-        Db.SetSetting("audit_schedule", System.Text.Json.JsonSerializer.Serialize(schedule));
-        Db.SetSetting("audit_deep", deep ? "1" : "0");
+        Db.SetSettings(("audit_schedule", System.Text.Json.JsonSerializer.Serialize(schedule)), ("audit_deep", deep ? "1" : "0"));
         await ApplyAuditAsync();
     }
 
@@ -452,8 +444,7 @@ public static class TaskPlanner
 
     public static async Task SaveGuardAsync(bool enabled, int minutes)
     {
-        Db.SetSetting("guard_enabled", enabled ? "1" : "0");
-        Db.SetSetting("guard_minutes", Math.Max(1, minutes).ToString());
+        Db.SetSettings(("guard_enabled", enabled ? "1" : "0"), ("guard_minutes", Math.Max(1, minutes).ToString()));
         // Koruma görevi fidye yazılımı koruması kapalıyken de çalışır: kaçırılan yedeği başlatır ve gecikmiş yedeği bildirir.
         await ApplyAsync(GuardTask, "--run-guard", new Schedule { Type = "minutes", Interval = Math.Max(1, minutes) });
     }

@@ -16,6 +16,7 @@ public static class PendingLogs
         {
             if (!Directory.Exists(root)) return new();
             return Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+                .Where(f => !f.EndsWith(AtomicFile.Temporary, StringComparison.OrdinalIgnoreCase))   // yarım kalmış kopya gönderilmez
                 .Select(f => (File: f, Relative: Path.GetRelativePath(root, f).Replace('\\', '/')))
                 .OrderBy(x => File.GetLastWriteTimeUtc(x.File)).ToList();
         }
@@ -29,7 +30,7 @@ public static class PendingLogs
         {
             var target = Path.Combine(Folder(job.Id), dateFolder ?? "", Path.GetFileName(file));
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(file, target, true);
+            AtomicFile.Copy(file, target);
             log($"  not: gönderilemeyen log yedeği saklandı, sonraki çalışmada gönderilecek: {target}");
             return true;
         }
@@ -77,7 +78,7 @@ public static class PendingLogs
                 return;
             }
             Directory.CreateDirectory(root);
-            File.Move(file, Path.Combine(root, Path.GetFileName(file)), true);
+            AtomicFile.Move(file, Path.Combine(root, Path.GetFileName(file)));
             log($"  not: alınmış log yedeği korundu, sonraki çalışmada arşivlenip gönderilecek: {Path.GetFileName(file)}");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

@@ -63,7 +63,7 @@ public static class WorkHours
     /// <summary>İş şu an kendiliğinden başlatılamıyorsa başlayabileceği an.</summary>
     public static DateTime? Blocks(Job job, DateTime now) => Covers(job) ? EndOf(Load(), now) : null;
 
-    private static string Key(long jobId) => $"deferred:{jobId}";
+    public static string Key(long jobId) => $"deferred:{jobId}";
 
     /// <summary>İş şu an ertelenemezse false. Ertelenirse işaretler; günlüğe ve Sorunlar'a yalnızca ilk erteleme yazılır.</summary>
     public static bool TryDefer(Job job, DateTime now)
@@ -92,8 +92,11 @@ public static class WorkHours
     public static void Clear(long jobId)
     {
         if (!IsDeferred(jobId)) return;
-        Db.DeleteSetting(Key(jobId));
-        Problems.ResolveItem("job", jobId, Item);
+        Db.Atomic(() =>
+        {
+            Db.DeleteSetting(Key(jobId));
+            Problems.ResolveItem("job", jobId, Item);
+        });
     }
 
     /// <summary>Mesai bittiği için artık başlatılabilecek ertelenmiş işler.</summary>

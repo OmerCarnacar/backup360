@@ -121,7 +121,7 @@ public static class Db
     public static SqliteConnection Open()
     {
         // Havuzlama kapalı ve WAL yok: veritabanı her zaman tek dosyadır, kopyalanıp taşınabilir.
-        var cs = new SqliteConnectionStringBuilder { DataSource = AppPaths.Database, Pooling = false, DefaultTimeout = 30 }.ToString();
+        var cs = new SqliteConnectionStringBuilder { DataSource = AppPaths.Database, Pooling = false, DefaultTimeout = 30, ForeignKeys = true }.ToString();
         var waited = TimeSpan.Zero;
         for (var attempt = 1; ; attempt++)
         {
@@ -140,8 +140,26 @@ public static class Db
     /// <summary>Veritabanı dosyası başka bir süreçte yazmaya kapalıyken en çok bu kadar beklenir.</summary>
     private static readonly TimeSpan HeldTimeout = TimeSpan.FromMinutes(2);
 
+    /// <summary>Şemanın sürümü; veritabanında PRAGMA user_version olarak durur. 0: 2026.12.22.1053 ve öncesi.</summary>
+    public const int SchemaVersion = 1;
+
+    /// <summary>Tabloları kurar ya da eski sürümün tablolarını yeni şemaya geçirir. Geçiş ya tamamen yapılır ya hiç.</summary>
     public static void Init()
     {
+        if (Version() < SchemaVersion)
+            Atomic(() =>
+            {
+                if (Version() >= SchemaVersion) return;   // beklerken başka bir süreç geçirdi
+                CreateBase();
+                AddKeys();
+                Exec($"PRAGMA user_version={SchemaVersion}");
+            });
+        TargetStore.ImportLegacy();
+    }
+
+    private static long Version() => Query("PRAGMA user_version", r => r.GetInt64(0)).First();
+
+    private static void CreateBase() =>
         Exec("""
             CREATE TABLE IF NOT EXISTS users(
               id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -169,8 +187,42 @@ public static class Db
               item TEXT NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL, resolved TEXT);
             CREATE INDEX IF NOT EXISTS ix_problems_open ON problems(resolved, kind, ref_id);
             """);
-        TargetStore.ImportLegacy();
-    }
+
+    /// <summary>
+    /// Sürüm 1: iş ve kural numaraları bir daha kullanılmaz (AUTOINCREMENT). Önceden silinen işin numarası yeni işe
+    /// veriliyor, yeni iş eskisinin geçmişini ve bekleyen log dosyalarını devralıyordu. İşe bağlı satırlar da yabancı
+    /// anahtarla bağlanır: iş silinince kendiliğinden silinir, sahipsiz satır kalmaz. Sütunlar aynıdır; önceki sürüm de açabilir.
+    /// </summary>
+    private static void AddKeys() =>
+        Exec("""
+            CREATE TABLE jobs_new(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, data TEXT NOT NULL);
+            INSERT INTO jobs_new(id,name,data) SELECT id,name,data FROM jobs;
+            CREATE TABLE rules_new(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, data TEXT NOT NULL);
+            INSERT INTO rules_new(id,name,data) SELECT id,name,data FROM rules;
+            DROP TABLE jobs;
+            ALTER TABLE jobs_new RENAME TO jobs;
+            DROP TABLE rules;
+            ALTER TABLE rules_new RENAME TO rules;
+            DELETE FROM sqlite_sequence WHERE name IN ('jobs','rules');
+            INSERT INTO sqlite_sequence(name,seq) SELECT 'jobs', COALESCE(MAX(id),0) FROM (
+              SELECT id FROM jobs UNION ALL SELECT ref_id FROM runs WHERE kind='job' UNION ALL SELECT ref_id FROM problems WHERE kind='job'
+              UNION ALL SELECT job_id FROM backup_files UNION ALL SELECT job_id FROM job_state);
+            INSERT INTO sqlite_sequence(name,seq) SELECT 'rules', COALESCE(MAX(id),0) FROM (
+              SELECT id FROM rules UNION ALL SELECT ref_id FROM runs WHERE kind='rule' UNION ALL SELECT ref_id FROM problems WHERE kind='rule'
+              UNION ALL SELECT rule_id FROM rule_baseline);
+            CREATE TABLE job_state_new(
+              job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, item TEXT NOT NULL COLLATE NOCASE, fingerprint TEXT NOT NULL,
+              PRIMARY KEY(job_id, item));
+            INSERT INTO job_state_new(job_id,item,fingerprint) SELECT job_id,item,fingerprint FROM job_state WHERE job_id IN (SELECT id FROM jobs);
+            DROP TABLE job_state;
+            ALTER TABLE job_state_new RENAME TO job_state;
+            CREATE TABLE rule_baseline_new(
+              rule_id INTEGER NOT NULL REFERENCES rules(id) ON DELETE CASCADE, rel_path TEXT NOT NULL COLLATE NOCASE, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
+              PRIMARY KEY(rule_id, rel_path));
+            INSERT INTO rule_baseline_new(rule_id,rel_path,size,mtime) SELECT rule_id,rel_path,size,mtime FROM rule_baseline WHERE rule_id IN (SELECT id FROM rules);
+            DROP TABLE rule_baseline;
+            ALTER TABLE rule_baseline_new RENAME TO rule_baseline;
+            """);
 
     private static string Now() => DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
@@ -195,31 +247,53 @@ public static class Db
             ("$l", Now()), ("$s", status), ("$d", detail), ("$t", f.Target), ("$b", f.Base), ("$p", f.Path));
 
     public static List<BackupFile> BackupFiles() =>
-        Query("SELECT target,base,path,job_id,job_name,size,md5,created,last_check,status,detail FROM backup_files",
+        // İşin adı işler tablosundan okunur (yeniden adlandırılmış olabilir); kayıttaki ad yalnızca silinmiş iş içindir.
+        Query("SELECT f.target,f.base,f.path,f.job_id,COALESCE(j.name,f.job_name),f.size,f.md5,f.created,f.last_check,f.status,f.detail FROM backup_files f LEFT JOIN jobs j ON j.id=f.job_id",
             r => new BackupFile(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4), r.GetInt64(5), r.GetString(6), r.GetString(7), r.IsDBNull(8) ? null : r.GetString(8), r.GetString(9), r.GetString(10)));
 
     public static string? GetFingerprint(long jobId, string item) =>
         Query("SELECT fingerprint FROM job_state WHERE job_id=$j AND item=$i", r => r.GetString(0), ("$j", jobId), ("$i", item)).FirstOrDefault();
 
     public static void SetFingerprint(long jobId, string item, string fingerprint) =>
-        Exec("INSERT INTO job_state(job_id,item,fingerprint) VALUES($j,$i,$f) ON CONFLICT(job_id,item) DO UPDATE SET fingerprint=$f", ("$j", jobId), ("$i", item), ("$f", fingerprint));
+        // İş çalışırken silindiyse kayıt yazılmaz; yabancı anahtar hatası yedeği düşürmez.
+        Exec("INSERT INTO job_state(job_id,item,fingerprint) SELECT $j,$i,$f WHERE EXISTS(SELECT 1 FROM jobs WHERE id=$j) ON CONFLICT(job_id,item) DO UPDATE SET fingerprint=$f", ("$j", jobId), ("$i", item), ("$f", fingerprint));
 
-    public static int Exec(string sql, params (string Name, object? Value)[] args)
+    [ThreadStatic] private static SqliteConnection? _atomic;
+
+    /// <summary>
+    /// İçindeki bütün okuma ve yazmaları tek işlemde yapar: hepsi yazılır ya da hiçbiri yazılmaz, araya başka süreç giremez.
+    /// Yazma kilidini baştan alır; bu yüzden içinde dosya taraması, ağ ya da await olmamalıdır. İç içe çağrı dıştakine katılır.
+    /// </summary>
+    public static void Atomic(Action work)
     {
+        if (_atomic != null) { work(); return; }
         using var c = Open();
-        using var cmd = Command(c, sql, args);
-        return cmd.ExecuteNonQuery();
+        using var tx = c.BeginTransaction();
+        _atomic = c;
+        try
+        {
+            work();
+            tx.Commit();
+        }
+        finally { _atomic = null; }
     }
 
-    public static List<T> Query<T>(string sql, Func<SqliteDataReader, T> map, params (string Name, object? Value)[] args)
+    private static T Run<T>(string sql, (string Name, object? Value)[] args, Func<SqliteCommand, T> run)
     {
-        using var c = Open();
-        using var cmd = Command(c, sql, args);
+        using var own = _atomic == null ? Open() : null;
+        using var cmd = Command(own ?? _atomic!, sql, args);
+        return run(cmd);
+    }
+
+    public static int Exec(string sql, params (string Name, object? Value)[] args) => Run(sql, args, cmd => cmd.ExecuteNonQuery());
+
+    public static List<T> Query<T>(string sql, Func<SqliteDataReader, T> map, params (string Name, object? Value)[] args) => Run(sql, args, cmd =>
+    {
         using var r = cmd.ExecuteReader();
         var list = new List<T>();
         while (r.Read()) list.Add(map(r));
         return list;
-    }
+    });
 
     public static SqliteCommand Command(SqliteConnection c, string sql, params (string Name, object? Value)[] args)
     {
@@ -229,12 +303,8 @@ public static class Db
         return cmd;
     }
 
-    private static long Insert(string sql, params (string Name, object? Value)[] args)
-    {
-        using var c = Open();
-        using var cmd = Command(c, sql + "; SELECT last_insert_rowid();", args);
-        return (long)cmd.ExecuteScalar()!;
-    }
+    private static long Insert(string sql, params (string Name, object? Value)[] args) =>
+        Run(sql + "; SELECT last_insert_rowid();", args, cmd => (long)cmd.ExecuteScalar()!);
 
     // ---- ayarlar
     public static string? GetSetting(string key) =>
@@ -242,6 +312,12 @@ public static class Db
 
     public static void SetSetting(string key, string value) =>
         Exec("INSERT INTO settings(key,value) VALUES($k,$v) ON CONFLICT(key) DO UPDATE SET value=$v", ("$k", key), ("$v", value));
+
+    /// <summary>Birbirine bağlı ayarları birlikte yazar; yarısı yeni, yarısı eski kalmaz.</summary>
+    public static void SetSettings(params (string Key, string Value)[] settings) => Atomic(() =>
+    {
+        foreach (var (key, value) in settings) SetSetting(key, value);
+    });
 
     public static void DeleteSetting(string key) => Exec("DELETE FROM settings WHERE key=$k", ("$k", key));
 
@@ -263,10 +339,18 @@ public static class Db
         else Exec("UPDATE jobs SET name=$n,data=$d WHERE id=$i", ("$n", j.Name), ("$d", data), ("$i", j.Id));
     }
 
-    public static void DeleteJob(long id)
+    /// <summary>İşi ve yalnızca ona ait kayıtları siler, açık sorunlarını kapatır. Çalışma geçmişi ve yedek kayıtları kalır.</summary>
+    public static void DeleteJob(long id) => Atomic(() =>
     {
-        Exec("DELETE FROM job_state WHERE job_id=$i", ("$i", id));
-        Exec("DELETE FROM jobs WHERE id=$i", ("$i", id));
+        Exec("DELETE FROM jobs WHERE id=$i", ("$i", id));   // job_state yabancı anahtarla birlikte silinir
+        Forget("job", id, TaskPlanner.JobTask(id));
+        DeleteSetting(WorkHours.Key(id));
+    });
+
+    private static void Forget(string kind, long id, string task)
+    {
+        DeleteSetting(TaskPlanner.SinceKey(task));
+        Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL AND kind=$k AND ref_id=$r", ("$t", Now()), ("$k", kind), ("$r", id));
     }
 
     public static List<MoveRule> Rules() => Query("SELECT id,data FROM rules ORDER BY name", r => Parse<MoveRule>(r.GetInt64(0), r.GetString(1)));
@@ -279,10 +363,26 @@ public static class Db
         else Exec("UPDATE rules SET name=$n,data=$d WHERE id=$i", ("$n", m.Name), ("$d", data), ("$i", m.Id));
     }
 
-    public static void DeleteRule(long id)
+    public static void DeleteRule(long id) => Atomic(() =>
     {
-        Exec("DELETE FROM rule_baseline WHERE rule_id=$i", ("$i", id));
-        Exec("DELETE FROM rules WHERE id=$i", ("$i", id));
+        Exec("DELETE FROM rules WHERE id=$i", ("$i", id));   // rule_baseline yabancı anahtarla birlikte silinir
+        Forget("rule", id, TaskPlanner.RuleTask(id));
+    });
+
+    /// <summary>Kuralın başlangıç içeriğini değiştirir; <see cref="Atomic"/> içinde çağrılır.</summary>
+    public static void ReplaceBaseline(long ruleId, List<(string Path, long Size, long Mtime)> files)
+    {
+        Exec("DELETE FROM rule_baseline WHERE rule_id=$r", ("$r", ruleId));
+        if (files.Count == 0) return;
+        Run("INSERT OR REPLACE INTO rule_baseline(rule_id,rel_path,size,mtime) VALUES($r,$p,$s,$m)", new (string, object?)[] { ("$r", ruleId), ("$p", ""), ("$s", 0L), ("$m", 0L) }, cmd =>
+        {
+            foreach (var (path, size, mtime) in files)
+            {
+                (cmd.Parameters["$p"].Value, cmd.Parameters["$s"].Value, cmd.Parameters["$m"].Value) = (path, size, mtime);
+                cmd.ExecuteNonQuery();
+            }
+            return files.Count;
+        });
     }
 
     // ---- çalıştırma geçmişi
@@ -382,8 +482,15 @@ public static class Db
     /// <summary>Çalışan uygulamayı durdurmadan veritabanının tutarlı bir kopyasını üretir.</summary>
     public static void ExportTo(string path)
     {
-        if (File.Exists(path)) File.Delete(path);
-        Exec("VACUUM INTO $p", ("$p", path));
+        // Önce geçici ada yazılır: dışa aktarma yarıda kalırsa önceki dosya bozulmaz.
+        var temp = path + AtomicFile.Temporary;
+        if (File.Exists(temp)) File.Delete(temp);
+        try
+        {
+            Exec("VACUUM INTO $p", ("$p", temp));
+            File.Move(temp, path, true);
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 }
 
@@ -439,10 +546,15 @@ public static class Auth
             Db.Exec("UPDATE users SET failed=0,locked_until=NULL WHERE id=$i", ("$i", u.Id));
             return LoginResult.Ok;
         }
-        var failed = u.Failed + 1;
-        var lockUntil = failed >= MaxFailures ? DateTime.UtcNow.AddMinutes(1).ToString("o", CultureInfo.InvariantCulture) : null;
-        Db.Exec("UPDATE users SET failed=$f,locked_until=$l WHERE id=$i", ("$f", failed >= MaxFailures ? 0 : failed), ("$l", lockUntil), ("$i", u.Id));
-        return lockUntil != null ? LoginResult.Locked : LoginResult.Invalid;
+        // Sayaç veritabanında artırılır: aynı anda denenen iki yanlış parola tek deneme sayılmaz.
+        var locked = false;
+        Db.Atomic(() =>
+        {
+            Db.Exec("UPDATE users SET failed=CASE WHEN failed+1>=$m THEN 0 ELSE failed+1 END, locked_until=CASE WHEN failed+1>=$m THEN $l ELSE NULL END WHERE id=$i",
+                ("$m", MaxFailures), ("$l", DateTime.UtcNow.AddMinutes(1).ToString("o", CultureInfo.InvariantCulture)), ("$i", u.Id));
+            locked = Db.Query("SELECT locked_until IS NOT NULL FROM users WHERE id=$i", r => r.GetBoolean(0), ("$i", u.Id)).FirstOrDefault();
+        });
+        return locked ? LoginResult.Locked : LoginResult.Invalid;
     }
 
     public static void ChangePassword(string username, string newPassword)
@@ -453,11 +565,11 @@ public static class Auth
             ("$s", salt), ("$h", hash), ("$i", Iterations), ("$u", username));
     }
 
-    public static void DeleteUser(string username)
+    public static void DeleteUser(string username) => Db.Atomic(() =>
     {
         if (Users().Count <= 1) throw new InvalidOperationException("Son kullanıcı silinemez.");
         Db.Exec("DELETE FROM users WHERE username=$u", ("$u", username));
-    }
+    });
 
     /// <summary>Parola unutulduğunda: tüm girişleri siler, ilk açılış ekranı yeniden gelir. İşler ve kurallar korunur.</summary>
     public static void ResetLogins() => Db.Exec("DELETE FROM users");

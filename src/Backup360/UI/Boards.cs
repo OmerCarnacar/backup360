@@ -262,8 +262,7 @@ public sealed class RulesPage : BoardPage
     {
         var editor = new RuleEditorWindow(rule) { Owner = OwnerWindow };
         if (editor.ShowDialog() != true) return;
-        Db.Save(rule);
-        if (editor.NeedsBaseline) await Task.Run(() => MoveEngine.CaptureBaseline(rule));
+        await Task.Run(() => MoveEngine.SaveRule(rule, editor.NeedsBaseline));
         await TaskPlanner.ApplyAsync(rule);
         await ReloadAsync();
     }

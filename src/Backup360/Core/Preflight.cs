@@ -82,8 +82,9 @@ public static class Preflight
         Func<Task<Dictionary<string, (DateTime? Next, DateTime? Last)>>>? tasks = null, IReadOnlyList<TimeSpan>? sqlWaits = null)
     {
         // Önce işaretlenir: kontrol yarıda kalsa bile on beş dakikada bir baştan başlamaz.
-        Db.SetSetting(CheckedKey, now.ToString("o", CultureInfo.InvariantCulture));
-        if (daily) Db.SetSetting(DailyKey, now.ToString("o", CultureInfo.InvariantCulture));
+        var checkedAt = now.ToString("o", CultureInfo.InvariantCulture);
+        if (daily) Db.SetSettings((CheckedKey, checkedAt), (DailyKey, checkedAt));
+        else Db.SetSetting(CheckedKey, checkedAt);
 
         var all = Db.Jobs();
         var jobs = new List<Job>();

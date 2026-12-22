@@ -574,7 +574,7 @@ public static class Cloud
         await RetryAsync(async () =>
         {
             if (disk == null) await r.UploadAsync(localFile, path, progress, ct);
-            else if (await disk.CopyInAsync(localFile, path, progress, md5 == null, ct) is { Length: > 0 } copied) md5 = copied;
+            else if (await disk.CopyInAsync(localFile, path, progress, md5 == null, true, ct) is { Length: > 0 } copied) md5 = copied;
         }, ct, ArchiveWaits, log);
         meter.Done(name, size);
         md5 ??= await Task.Run(() => BackupAudit.Md5Of(localFile, null, ct), ct);

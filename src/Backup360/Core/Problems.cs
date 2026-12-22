@@ -165,12 +165,11 @@ public static class Problems
     /// <summary>Aynı öğe için açık kayıt yoksa yeni kayıt açar; açıldıysa true.</summary>
     public static bool Open(string kind, long refId, string name, string item, string level, string message)
     {
-        var open = Db.Query("SELECT COUNT(*) FROM problems WHERE resolved IS NULL AND kind=$k AND ref_id=$r AND item=$i",
-            r => r.GetInt64(0), ("$k", kind), ("$r", refId), ("$i", item)).First();
-        if (open > 0) return false;
-        Db.Exec("INSERT INTO problems(time,kind,ref_id,name,item,level,message) VALUES($t,$k,$r,$n,$i,$l,$m)",
-            ("$t", Now()), ("$k", kind), ("$r", refId), ("$n", name), ("$i", item), ("$l", level), ("$m", message));
-        return true;
+        // Bakma ve ekleme tek komuttadır: aynı anda çalışan iki görev aynı sorunu iki kez açıp iki kez bildirmez.
+        return Db.Exec("""
+            INSERT INTO problems(time,kind,ref_id,name,item,level,message) SELECT $t,$k,$r,$n,$i,$l,$m
+            WHERE NOT EXISTS(SELECT 1 FROM problems WHERE resolved IS NULL AND kind=$k AND ref_id=$r AND item=$i)
+            """, ("$t", Now()), ("$k", kind), ("$r", refId), ("$n", name), ("$i", item), ("$l", level), ("$m", message)) > 0;
     }
 
     /// <summary>Öğenin açık kayıtlarını kapatır; keepLevel verilirse o seviyedeki kayıt açık kalır.</summary>
@@ -190,7 +189,7 @@ public static class Problems
     public static List<Problem> List(int days, bool onlyOpen)
     {
         var since = days > 0 ? DateTime.Today.AddDays(1 - days).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "0000";
-        return Db.Query($"SELECT id,time,kind,ref_id,name,item,level,message,resolved FROM problems WHERE time>=$s {(onlyOpen ? "AND resolved IS NULL" : "")} ORDER BY id DESC LIMIT 5000", Map, ("$s", since));
+        return Db.Query($"SELECT id,time,kind,ref_id,COALESCE(CASE kind WHEN 'job' THEN (SELECT j.name FROM jobs j WHERE j.id=ref_id) WHEN 'rule' THEN (SELECT u.name FROM rules u WHERE u.id=ref_id) END,name),item,level,message,resolved FROM problems WHERE time>=$s {(onlyOpen ? "AND resolved IS NULL" : "")} ORDER BY id DESC LIMIT 5000", Map, ("$s", since));
     }
 
     public static (int Errors, int Warnings) OpenCounts()
@@ -202,14 +201,22 @@ public static class Problems
     public static void Resolve(IEnumerable<long> ids)
     {
         var set = ids.ToHashSet();
-        ForgetAcknowledgedLosses(List(0, true).Where(p => set.Contains(p.Id)));
-        foreach (var id in set) Db.Exec("UPDATE problems SET resolved=$t WHERE id=$i AND resolved IS NULL", ("$t", Now()), ("$i", id));
+        Db.Atomic(() =>
+        {
+            ForgetAcknowledgedLosses(List(0, true).Where(p => set.Contains(p.Id)));
+            foreach (var id in set) Db.Exec("UPDATE problems SET resolved=$t WHERE id=$i AND resolved IS NULL", ("$t", Now()), ("$i", id));
+        });
     }
 
     public static int ResolveAll()
     {
-        ForgetAcknowledgedLosses(List(0, true));
-        return Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL", ("$t", Now()));
+        var closed = 0;
+        Db.Atomic(() =>
+        {
+            ForgetAcknowledgedLosses(List(0, true));
+            closed = Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL", ("$t", Now()));
+        });
+        return closed;
     }
 
     /// <summary>

@@ -161,8 +161,7 @@ public static class WorkFolder
             File.WriteAllText(probe, "");
             File.Delete(probe);
         }
-        Db.SetSetting("work_dir", path);
-        Db.SetSetting("work_keep_days", Math.Max(0, keepDays).ToString(CultureInfo.InvariantCulture));
+        Db.SetSettings(("work_dir", path), ("work_keep_days", Math.Max(0, keepDays).ToString(CultureInfo.InvariantCulture)));
     }
 
     /// <summary>Son N takvim gününden eski yerel yedekleri siler. Her öğenin en yeni kopyası hiçbir durumda silinmez.</summary>

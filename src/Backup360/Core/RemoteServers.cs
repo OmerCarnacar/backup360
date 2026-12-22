@@ -262,7 +262,17 @@ public sealed class SftpRemote : Remote
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(local))!);
         var modified = await RunAsync(c =>
         {
-            using (var file = File.Create(local)) c.DownloadFile(P(path), file, done => { ct.ThrowIfCancellationRequested(); progress?.Invoke((long)done); });
+            // Yarım kalan indirme son adla durmaz.
+            var temp = local + Web.Partial;
+            try
+            {
+                using (var file = File.Create(temp)) c.DownloadFile(P(path), file, done => { ct.ThrowIfCancellationRequested(); progress?.Invoke((long)done); });
+                File.Move(temp, local, true);
+            }
+            finally
+            {
+                try { File.Delete(temp); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
             return c.GetLastWriteTimeUtc(P(path));
         }, ct);
         if (modified.Year > 1980) File.SetLastWriteTimeUtc(local, modified);

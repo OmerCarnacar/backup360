@@ -141,8 +141,7 @@ public static class ThemeService
 
     public static void Set(string mode, string accent)
     {
-        Db.SetSetting("theme", Themes.Any(t => t.Key == mode) ? mode : "dark");
-        Db.SetSetting("accent", accent);
+        Db.SetSettings(("theme", Themes.Any(t => t.Key == mode) ? mode : "dark"), ("accent", accent));
         Apply();
     }
 }

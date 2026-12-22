@@ -62,7 +62,7 @@ public static class ConfigBackup
                 ConvertSecrets(copy, Reveal);
             }
             var file = Path.Combine(directory, $"Backup360-ayarlar_{now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.{Extension}");
-            File.WriteAllBytes(file, Encrypt(Compress(File.ReadAllBytes(snapshot)), password));
+            AtomicFile.Write(file, Encrypt(Compress(File.ReadAllBytes(snapshot)), password));
             return file;
         }
         finally { Paths.TryDeleteTree(work); }
@@ -106,10 +106,13 @@ public static class ConfigBackup
         try
         {
             var name = await RunAsync(s, log.Write, ct);
-            s = Load();
-            s.LastAt = now.ToString("o", CultureInfo.InvariantCulture);
-            Save(s);
-            Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL AND kind='config'", ("$t", now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)));
+            Db.Atomic(() =>
+            {
+                var fresh = Load();   // yedek sürerken ayar değişmiş olabilir
+                fresh.LastAt = now.ToString("o", CultureInfo.InvariantCulture);
+                Save(fresh);
+                Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL AND kind='config'", ("$t", now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)));
+            });
             log.Write($"Ayar yedeği alındı: {name}");
         }
         catch (Exception e) when (e is not (OperationCanceledException or OutOfMemoryException))
