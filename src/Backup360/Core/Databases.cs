@@ -708,7 +708,7 @@ public static class MySqlEngine
             var (code, text) = await Proc.RunAsync(Bin("mysqldump.exe"), new[]
             {
                 "--defaults-extra-file=" + options, "--single-transaction", "--routines", "--events", "--triggers", "--hex-blob",
-                "--default-character-set=utf8mb4", "--result-file=" + path, "--databases", database,
+                "--default-character-set=utf8mb4", "--result-file=" + path, "--databases", ClientTools.Argument(database),
             }, null, ct);
             if (code != 0) throw new IOException($"mysqldump hata verdi (kod {code}): {text.Trim()}");
         }

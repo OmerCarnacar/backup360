@@ -112,9 +112,14 @@ public static class RestoreEngine
         var local = Path.Combine(work, name);
         log($"İndiriliyor: {p.Target}:{p.Path}");
         await Cloud.DownloadFileAsync(p.Target, p.Folder, p.Path, local, ct, s => { if (s.Total > 0) percent?.Invoke((int)(s.Bytes * 100 / s.Total)); });
-        var expected = p.Md5.Length > 0 ? p.Md5 : Db.BackupFiles().FirstOrDefault(f => f.Target == p.Target && f.Base == p.Folder && f.Path == p.Path)?.Md5 ?? "";
+        // Önce gönderirken kaydettiğimiz parmak izi esas alınır. Önceden hedefin bildirdiği öne alınıyordu: hedefte
+        // dosyayı değiştirebilen biri parmak izini de değiştirebildiği için denetim bir şey kanıtlamıyordu.
+        var recorded = Db.BackupFiles().FirstOrDefault(f => f.Target == p.Target && f.Base == p.Folder && f.Path == p.Path)?.Md5 ?? "";
+        var expected = recorded.Length > 0 ? recorded : p.Md5;
         if (expected.Length > 0 && !string.Equals(await Task.Run(() => BackupAudit.Md5Of(local, null, ct), ct), expected, StringComparison.OrdinalIgnoreCase))
-            throw new BackupCorruptException("İndirilen yedeğin parmak izi farklı; dosya bozulmuş.");
+            throw new BackupCorruptException(recorded.Length > 0
+                ? "İndirilen yedek, gönderildiği andaki parmak iziyle aynı değil: dosya bozulmuş ya da hedefte değiştirilmiş."
+                : "İndirilen yedeğin parmak izi farklı; dosya bozulmuş.");
 
         log("Yedek doğrulanıyor...");
         var password = Secrets.Unprotect(p.Job.PasswordEnc);

@@ -101,6 +101,45 @@ public class FalseAlarmTests
         Assert.Contains(DiskSpace.Check(Db.Jobs(), Full), i => i.Root == "Y:\\" && i.Level == Problems.Error);
     }
 
+    /// <summary>
+    /// Diske yalnızca üç gece sığıyor, saklama dört gün ve "yer kalmazsa en eskileri sil" açık: yedek her gece alınır.
+    /// Önceden her gün "yer yetersiz" hatası çıkıyordu; şimdi tek uyarı, diski neyin doldurduğu rakamla yazılır.
+    /// </summary>
+    [Fact]
+    public void Disk_that_makes_room_by_deleting_the_oldest_is_a_warning_with_figures_not_a_daily_error()
+    {
+        using var s = new Sandbox();
+        var temp = Directory.CreateDirectory(Path.Combine(s.Root, "gecici")).FullName;
+        var job = Night(s, temp, newest: 0, perNight: 92 * Gb);
+        Db.Exec("DELETE FROM backup_files WHERE created<$d", ("$d", DateTime.Today.AddDays(-2).ToString("yyyy-MM-dd")));   // üç gece kaldı
+        (string, long, long)? Disk(string p) => p.StartsWith(s.Cloud2, StringComparison.OrdinalIgnoreCase) ? ("Y:\\", 81 * Gb, 500 * Gb) : ("C:\\", 105 * Gb, 476 * Gb);
+
+        var closed = Assert.Single(DiskSpace.Check(Db.Jobs(), Disk));
+        Assert.Equal(Problems.Error, closed.Level);   // kutu kapalı: süresi dolmamış yedek silinmez, gerçekten sığmaz
+        Assert.Contains("bu işin 3 günlük yedeği", closed.Message);
+
+        job.DeleteOldestWhenFull = true;
+        Db.Save(job);
+        var open = Assert.Single(DiskSpace.Check(Db.Jobs(), Disk));
+        Assert.Equal(Problems.Warning, open.Level);
+        Assert.Contains("Yedek yine alınır", open.Message);
+        Assert.Contains("başka dosyalar", open.Message);
+        Assert.Contains("Diske 3 günlük yedek sığıyor", open.Message);
+    }
+
+    /// <summary>Günde bir çalışan iş bir gün iki kez çalıştırılınca gecelik tahmin şişmez.</summary>
+    [Fact]
+    public void Extra_manual_run_does_not_inflate_the_nightly_estimate()
+    {
+        using var s = new Sandbox();
+        var temp = Directory.CreateDirectory(Path.Combine(s.Root, "gecici")).FullName;
+        var job = Night(s, temp, newest: 0, perNight: 92 * Gb);
+        var before = DiskOutlook.StreamOf(job, "yedekdisk", 400 * Gb)!.PerDay;
+        var id = Db.StartRun("job", job.Id, job.Name);
+        Db.FinishRun(id, "success", "", 90 * Gb);
+        Assert.Equal(before, DiskOutlook.StreamOf(job, "yedekdisk", 400 * Gb)!.PerDay);
+    }
+
     [Fact]
     public void Disk_used_by_a_running_backup_is_neither_raised_nor_cleared()
     {

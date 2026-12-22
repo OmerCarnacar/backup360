@@ -49,6 +49,11 @@ public sealed class TargetDefinition
     public int LockDays { get; set; }
     /// <summary>GOVERNANCE: özel izni olan yönetici kilidi kaldırabilir · COMPLIANCE: süre dolana kadar hiç kimse silemez.</summary>
     public string LockMode { get; set; } = LockGovernance;
+    /// <summary>
+    /// SFTP sunucu anahtarının ya da FTPS sertifikasının SHA256 parmak izi. İlk bağlantıda kaydedilir; sonra farklı bir
+    /// kimlik gelirse bağlantı reddedilir (araya giren biri parolayı alamaz). Boşsa bir sonraki bağlantıda kaydedilir.
+    /// </summary>
+    public string Pin { get; set; } = "";
 
     public const string LockGovernance = "GOVERNANCE", LockCompliance = "COMPLIANCE";
     public const int MaxLockDays = 3650;
@@ -659,11 +664,13 @@ public static class Cloud
         var files = (await r.ListTreeAsync(folder, false, ct)).Where(i => !i.IsDir).ToList();
         var meter = new Meter(stats) { Total = files.Sum(f => f.Size), FilesTotal = files.Count };
         Directory.CreateDirectory(local);
+        // Ayraçla karşılaştırılır: önceden "C:\Geri" ile başlayan "C:\GeriYukle\..." da içeride sayılıyordu.
+        var inside = Path.GetFullPath(local).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
             var destination = Path.Combine(local, file.Path.Replace('/', Path.DirectorySeparatorChar));
-            if (!Path.GetFullPath(destination).StartsWith(Path.GetFullPath(local), StringComparison.OrdinalIgnoreCase)) continue;
+            if (!Path.GetFullPath(destination).StartsWith(inside, StringComparison.OrdinalIgnoreCase)) continue;
             await r.DownloadAsync(Remote.Join(folder, file.Path), destination, meter.Track(file.Path, file.Size), ct);
             meter.Done(file.Path, file.Size);
         }
@@ -813,8 +820,12 @@ public static class Cloud
     /// Yalnızca Backup360'ın ad kalıbına uyan dosyalara dokunur. Yer zaten yetiyorsa ya da hedef yerel değilse
     /// hiçbir şey yapmaz. Dönen değer: silinen dosya sayısı.
     /// </summary>
-    public static Task<int> MakeRoomAsync(string target, string folder, long need, Action<string>? log, CancellationToken ct, Func<long?>? measure = null)
+    /// <param name="dueDays">0'dan büyükse yalnızca saklama süresi bugün dolan (bu kadar gün önceki ya da daha eski) yedekler silinir.</param>
+    /// <param name="itemSuffix">Doluysa yalnızca bu türdeki SQL yedekleri ("_FULL") silinir; aynı klasördeki başka işlere dokunulmaz.</param>
+    public static Task<int> MakeRoomAsync(string target, string folder, long need, Action<string>? log, CancellationToken ct, Func<long?>? measure = null,
+        int dueDays = 0, string? itemSuffix = null)
     {
+        var lastDue = dueDays > 0 ? DateTime.Today.AddDays(-dueDays).ToString("yyyyMMdd", CultureInfo.InvariantCulture) : null;
         if (LocalRoot(target) is not { } root) return Task.FromResult(0);
         long? Free() => measure != null ? measure() : DiskSpace.Measure(root)?.Free;
         bool Enough() => Free() is not { } free || free >= need + RoomMargin;   // ölçülemiyorsa silinmez
@@ -834,11 +845,13 @@ public static class Cloud
                     var (item, baseStamp) = Differential.Split(x.Match.Groups["item"].Value);
                     return (x.Path, x.Size, Item: item + "." + x.Match.Groups["ext"].Value, Stamp: x.Match.Groups["stamp"].Value, Base: baseStamp);
                 })
+                .Where(x => itemSuffix == null || Regex.IsMatch(x.Item, Regex.Escape(itemSuffix) + @"\.[A-Za-z0-9.]+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                 .GroupBy(x => x.Item, StringComparer.OrdinalIgnoreCase)
                 .SelectMany(g =>
                 {
                     var list = g.OrderByDescending(x => x.Stamp, StringComparer.Ordinal).ToList();
-                    var drop = new HashSet<int>(Enumerable.Range(1, Math.Max(0, list.Count - 1)));
+                    var drop = new HashSet<int>(Enumerable.Range(1, Math.Max(0, list.Count - 1))
+                        .Where(i => lastDue == null || string.CompareOrdinal(list[i].Stamp[..8], lastDue) <= 0));
                     Differential.ProtectBases(list.Select(x => (x.Stamp, x.Base)).ToList(), drop);
                     return drop.Select(i => list[i]);
                 })
@@ -854,10 +867,10 @@ public static class Cloud
                 await r.DeleteAsync(Remote.Join(folder, x.Path), false, ct);
                 Db.ForgetBackup(target, folder, x.Path);
                 deleted.Add(x.Path);
-                log?.Invoke($"  yer açmak için en eski yedek silindi: {target}:{Remote.Join(folder, x.Path)} ({x.Size / 1073741824.0:0.##} GB)");
+                log?.Invoke($"  yer açmak için {(lastDue == null ? "en eski" : "süresi bugün dolan")} yedek silindi: {target}:{Remote.Join(folder, x.Path)} ({x.Size / 1073741824.0:0.##} GB)");
             }
             await PruneEmptyAsync(r, folder, deleted.Select(path => Remote.Split(path).Parent), ct);
-            if (!Enough())
+            if (!Enough() && lastDue == null)
                 log?.Invoke($"  uyarı: {target} hedefinde yer yetmiyor: {need / 1073741824.0:0.##} GB gerekiyor, {(Free() ?? 0) / 1073741824.0:0.##} GB boş. Silinebilecek eski yedek kalmadı; her öğenin en yeni yedeği korunur.");
             return deleted.Count;
         }, ct);

@@ -17,6 +17,13 @@ internal static class ClientTools
         return null;
     }
 
+    /// <summary>
+    /// Komut satırına ayrı değer olarak verilen veritabanı adı. "-" ile başlayan adı araç seçenek sanır: önceden böyle bir ad
+    /// mysqldump ya da pg_dump'a seçenek geçirebiliyordu. Bu adla yedek alınmaz, açık hata verilir.
+    /// </summary>
+    public static string Argument(string database) => !database.TrimStart().StartsWith('-') ? database
+        : throw new ArgumentException($"\"-\" ile başlayan veritabanı adı yedeklenemez: {database}");
+
     public static bool LooksCorrupt(string text) =>
         new[] { "corrupt", "checksum", "invalid page", "could not read block", "wrong page type", "not a valid database", "bad page" }
             .Any(k => text.Contains(k, StringComparison.OrdinalIgnoreCase));
@@ -57,7 +64,7 @@ public static class PostgresEngine
 
     /// <summary>Sıkıştırma pg_dump'a değil, seçilen arşiv formatına bırakılır.</summary>
     public static Task DumpAsync(Job j, string database, string path, CancellationToken ct) =>
-        RunAsync(j, "pg_dump.exe", Conn(j, "-Fc", "--compress=0", "-f", path, database), "pg_dump hata verdi", ct);
+        RunAsync(j, "pg_dump.exe", Conn(j, "-Fc", "--compress=0", "-f", path, ClientTools.Argument(database)), "pg_dump hata verdi", ct);
 
     public static async Task VerifyAsync(Job j, string path, CancellationToken ct)
     {

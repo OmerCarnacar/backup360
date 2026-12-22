@@ -229,7 +229,23 @@ public sealed class LocalRemote(string root) : Remote
     {
         var clean = Clean(path);
         if (clean.Split('/').Contains("..")) throw new ArgumentException("Geçersiz yol: " + path);
-        return clean.Length == 0 ? root : Path.Combine(root, clean.Replace('/', Path.DirectorySeparatorChar));
+        if (clean.Length == 0) return root;
+        // Hedefin içindeki klasör bağlantıları (junction, sembolik bağ) izlenmez. Önceden izleniyordu: hedefe yazabilen
+        // biri tarih klasörünün yerine başka bir klasöre bağlantı koyunca saklama ve birebir silme o klasördeki
+        // dosyaları siliyor ya da taşıyordu. Hedefin kendisi bağlantı olabilir; yalnızca içindekilere bakılır.
+        var current = root;
+        foreach (var part in clean.Split('/'))
+        {
+            current = Path.Combine(current, part);
+            if (IsLink(current)) throw new IOException($"Hedefte klasör bağlantısı (junction) var, güvenlik için dokunulmadı: {current}");
+        }
+        return current;
+    }
+
+    private static bool IsLink(string path)
+    {
+        try { return File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return false; }
     }
 
     /// <summary>
@@ -297,6 +313,8 @@ public sealed class LocalRemote(string root) : Remote
             foreach (var e in dir.EnumerateFileSystemInfos())
             {
                 ct.ThrowIfCancellationRequested();
+                // Bağlantılar listelenmez: saklama, birebir silme ve denetim hedefin dışına çıkmaz.
+                if (e.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
                 result.Add(Map(e, prefix + e.Name, hashes, ct));
                 if (e is DirectoryInfo sub && depth < maxDepth) Walk(sub, prefix + e.Name + "/", depth + 1);
             }
@@ -414,6 +432,29 @@ public static class TargetStore
             ("$n", d.Name), ("$t", d.Type), ("$d", Secrets.Protect(JsonSerializer.Serialize(d))));
 
     public static void Delete(string name) => Db.Exec("DELETE FROM targets WHERE name=$n", ("$n", name));
+
+    /// <summary>
+    /// Sunucunun bu bağlantıda gösterdiği kimlik (parmak izi) kayıtlıyla aynı mı. Kayıt yoksa ilk görülen kaydedilir
+    /// (kayıtlı hedefin sunucusu aynıysa). Önceden SFTP anahtarı ve FTPS sertifikası hiç denetlenmiyordu.
+    /// </summary>
+    public static bool TrustServer(TargetDefinition d, string seen)
+    {
+        if (d.Pin.Length > 0) return string.Equals(d.Pin, seen, StringComparison.OrdinalIgnoreCase);
+        d.Pin = seen;
+        try
+        {
+            if (d.Name.Length > 0 && Load(d.Name) is { } stored && stored.Pin.Length == 0 && stored.Type == d.Type
+                && string.Equals(stored.Host.Trim(), d.Host.Trim(), StringComparison.OrdinalIgnoreCase) && stored.Port == d.Port)
+            {
+                stored.Pin = seen;
+                Save(stored);
+            }
+        }
+        catch (Exception e) when (e is IOException or Microsoft.Data.Sqlite.SqliteException or System.Security.Cryptography.CryptographicException) { }
+        return true;
+    }
+
+    public const string PinChanged = "Sunucunun kimliği (parmak izi) ilk bağlantıdakinden farklı; araya giren biri olabilir, bağlanılmadı. Sunucu gerçekten değiştiyse (yeniden kurulum, yeni sertifika) hedefi Hedefler sayfasında aynı adla yeniden tanımlayın.";
 
     public static void SaveToken(string name, string token)
     {

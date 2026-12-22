@@ -7,6 +7,82 @@ namespace Backup360.Tests;
 public class LocalOnlyTests
 {
     /// <summary>
+    /// SFTP/FTPS sunucusunun kimliği ilk bağlantıda kaydedilir; sonra farklı bir kimlik gelirse bağlanılmaz. Önceden
+    /// her anahtar ve sertifika kabul ediliyordu. Hedef aynı adla yeniden tanımlanınca yeni kimlik kaydedilir.
+    /// </summary>
+    [Fact]
+    public void Server_identity_is_remembered_on_first_connection_and_a_different_one_is_refused()
+    {
+        using var s = new Sandbox();
+        TargetStore.Save(new TargetDefinition { Name = "nas2", Type = "sftp", Host = "nas.local", Port = 22, User = "yedek", Password = "x" });
+        var first = TargetStore.Load("nas2")!;
+        Assert.True(TargetStore.TrustServer(first, "SHA256:aaa"));
+        Assert.Equal("SHA256:aaa", TargetStore.Load("nas2")!.Pin);
+
+        Assert.True(TargetStore.TrustServer(TargetStore.Load("nas2")!, "SHA256:AAA"));
+        Assert.False(TargetStore.TrustServer(TargetStore.Load("nas2")!, "SHA256:bbb"));
+        Assert.Equal("SHA256:aaa", TargetStore.Load("nas2")!.Pin);
+
+        // Bağlantı denemesi (kaydedilmemiş, başka sunucu) kayıtlı hedefin kimliğini değiştirmez.
+        Assert.True(TargetStore.TrustServer(new TargetDefinition { Name = "nas2", Type = "sftp", Host = "baska.local", Port = 22 }, "SHA256:ccc"));
+        Assert.Equal("SHA256:aaa", TargetStore.Load("nas2")!.Pin);
+
+        // Yeniden tanımlama: yeni kimlik kaydedilir.
+        TargetStore.Save(new TargetDefinition { Name = "nas2", Type = "sftp", Host = "nas.local", Port = 22, User = "yedek", Password = "x" });
+        Assert.True(TargetStore.TrustServer(TargetStore.Load("nas2")!, "SHA256:bbb"));
+        Assert.Equal("SHA256:bbb", TargetStore.Load("nas2")!.Pin);
+    }
+
+    [Fact]
+    public async Task Database_name_starting_with_a_dash_is_refused_instead_of_becoming_a_tool_option()
+    {
+        using var s = new Sandbox();
+        var job = new Job { Name = "Pg", Mode = "database", DbEngine = "postgres", DbServer = "localhost" };
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => PostgresEngine.DumpAsync(job, "--file=C:/x", Path.Combine(s.Root, "a.dump"), default));
+        Assert.Contains("yedeklenemez", e.Message);
+    }
+
+    /// <summary>
+    /// Hedefe yazabilen biri tarih klasörünün yerine başka bir klasöre bağlantı (junction) koyar. Önceden saklama
+    /// kuralı bağlantıyı izleyip o klasördeki dosyaları siliyordu; şimdi bağlantı listelenmez, ona yazılmaz ve silinmez.
+    /// </summary>
+    [Fact]
+    public async Task Junction_inside_a_target_is_never_followed_by_retention_listing_or_upload()
+    {
+        using var s = new Sandbox();
+        var victim = Directory.CreateDirectory(Path.Combine(s.Root, "baskasinin")).FullName;
+        File.WriteAllText(Path.Combine(victim, "ERP_FULL_20200101-010000.7z"), "degerli");
+        Directory.CreateDirectory(Path.Combine(victim, "Proje"));
+        File.WriteAllText(Path.Combine(victim, "Proje", "rapor.xlsx"), "degerli");
+        var job = Directory.CreateDirectory(Path.Combine(s.Cloud2, "gunluk")).FullName;
+        foreach (var day in new[] { "2026-12-20", "2026-12-21" })
+        {
+            Directory.CreateDirectory(Path.Combine(job, day, "Proje"));
+            File.WriteAllText(Path.Combine(job, day, "Proje", "rapor.xlsx"), day);
+        }
+        var link = Path.Combine(job, "2020-01-01");
+        var made = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{victim}\"") { CreateNoWindow = true, UseShellExecute = false })!;
+        made.WaitForExit();
+        Assert.True(Directory.Exists(link) && File.GetAttributes(link).HasFlag(FileAttributes.ReparsePoint));
+
+        var listed = await Cloud.ListHashesAsync("nas", "gunluk", default, false);
+        Assert.DoesNotContain(listed.Keys, k => k.StartsWith("2020-01-01", StringComparison.Ordinal));
+        await Cloud.ApplyFolderRetentionAsync("nas", "gunluk", 1, 0, null, default);
+        await Cloud.ApplyRetentionAsync("nas", "gunluk", "7z", 1, 0, null, default);
+        Assert.Equal("degerli", File.ReadAllText(Path.Combine(victim, "ERP_FULL_20200101-010000.7z")));
+        Assert.Equal("degerli", File.ReadAllText(Path.Combine(victim, "Proje", "rapor.xlsx")));
+        Assert.True(Directory.Exists(Path.Combine(job, "2026-12-21")));   // kural kendi klasörlerine yine uygulanır
+        Assert.False(Directory.Exists(Path.Combine(job, "2026-12-20")));
+
+        var file = Path.Combine(s.Root, "yeni.txt");
+        File.WriteAllText(file, "x");
+        var refused = await Assert.ThrowsAnyAsync<Exception>(() => Cloud.UploadAsync(file, "nas", "gunluk/2020-01-01", null, null, default));
+        Assert.Contains("klasör bağlantısı", refused.Message);
+        Assert.False(File.Exists(Path.Combine(victim, "yeni.txt")));
+        Directory.Delete(link);
+    }
+
+    /// <summary>
     /// Küçük dosya hedefe önce geçici adla yazılır. Önceden doğrudan son adına yazılıyordu: kopya yarıda kalınca yarım
     /// dosya en yeni yedek gibi görünüyordu. Başarısız kopya eski sağlam kopyayı bozmaz, geride yarım dosya bırakmaz.
     /// </summary>

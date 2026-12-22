@@ -3,7 +3,8 @@ using System.Globalization;
 namespace Backup360.Core;
 
 /// <summary>Bir işin diske günlük etkisi: yazdığı gün ve miktar, saklama kuralı, diskte duran yedekleri (gün, bayt).</summary>
-public sealed record DiskStream(string Job, long PerDay, Func<DayOfWeek, bool> Writes, int KeepDays, int KeepBatches, IReadOnlyList<(DateTime Day, long Bytes)> Stored)
+public sealed record DiskStream(string Job, long PerDay, Func<DayOfWeek, bool> Writes, int KeepDays, int KeepBatches, IReadOnlyList<(DateTime Day, long Bytes)> Stored,
+    bool DeletesOldest = false)
 {
     public bool Limited => KeepDays > 0 || KeepBatches > 0;
 }
@@ -28,7 +29,10 @@ public static class DiskOutlook
             .GroupBy(r => r.Started[..10]).OrderByDescending(g => g.Key, StringComparer.Ordinal).ToList();
         if (days.Count == 0) return null;
         var recent = days.Take(7).ToList();
-        var perDay = (long)recent.Average(g => g.Sum(r => r.Bytes));
+        // Günde bir çalışan işte elle ya da hatadan sonra yinelenen çalışma her gün tekrarlanmaz: o günün en büyüğü sayılır.
+        // Önceden toplanıyordu, bir kez elle çalıştırmak gecelik tahmini bir hafta boyunca şişiriyordu.
+        var once = job.Schedule.Type is "daily" or "weekly";
+        var perDay = (long)recent.Average(g => once ? g.Max(r => r.Bytes) : g.Sum(r => r.Bytes));
         var runs = job.Schedule.Type switch
         {
             "minutes" => 1440.0 / Math.Max(1, job.Schedule.Interval),
@@ -74,11 +78,12 @@ public static class DiskOutlook
         var weekly = job.Schedule.Type == "weekly"
             ? job.Schedule.Days.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(d => Enum.TryParse<DayOfWeek>(d, true, out var x) ? (DayOfWeek?)x : null).OfType<DayOfWeek>().ToHashSet()
             : null;
-        return new DiskStream(job.Name, perDay, d => weekly == null || weekly.Contains(d), keepDays, batches, stored);
+        return new DiskStream(job.Name, perDay, d => weekly == null || weekly.Contains(d), keepDays, batches, stored, job.DeleteOldestWhenFull);
     }
 
     /// <summary>Kaç gün sonra dolacağı (dolmuyorsa null) ve o zamana kadarki en az boş alan.</summary>
-    public static (int? FullAfter, long LowestFree) Simulate(IReadOnlyList<DiskStream> streams, long free, DateTime today)
+    /// <param name="force">"Yer kalmazsa en eskileri sil" açık olan işlerde süresi dolmamış eski yedekler de silinir sayılır.</param>
+    public static (int? FullAfter, long LowestFree) Simulate(IReadOnlyList<DiskStream> streams, long free, DateTime today, bool force = false)
     {
         var queues = streams.Select(s => new Queue<(DateTime Day, long Bytes)>(s.Stored)).ToList();
         long now = free, lowest = free;
@@ -102,6 +107,9 @@ public static class DiskOutlook
                 var i = active[k];
                 while (now < 0 && streams[i].KeepDays > 0 && queues[i].Count > 1 && (day - queues[i].Peek().Day).TotalDays >= streams[i].KeepDays) now += queues[i].Dequeue().Bytes;
             }
+            // Her öğenin bir önceki yedeği, yenisi yerine ulaşana kadar kalır: en az iki gün durur.
+            for (var i = 0; force && now < 0 && i < streams.Count; i++)
+                while (now < 0 && streams[i].DeletesOldest && queues[i].Count > 2) now += queues[i].Dequeue().Bytes;
             lowest = Math.Min(lowest, now);
             if (now < 0) return (t - 1, lowest);
             foreach (var i in active)

@@ -201,7 +201,15 @@ public sealed class SftpRemote : Remote
     {
         _client = new SftpClient(d.Host.Trim(), d.Port > 0 ? d.Port : 22, d.User.Trim(), d.Password) { OperationTimeout = TimeSpan.FromMinutes(2) };
         _client.ConnectionInfo.Timeout = TimeSpan.FromSeconds(30);
+        // Parola gönderilmeden önce sunucu anahtarı ilk bağlantıdakiyle karşılaştırılır.
+        _client.HostKeyReceived += (_, e) =>
+        {
+            e.CanTrust = TargetStore.TrustServer(d, "SHA256:" + e.FingerPrintSHA256);
+            _refused |= !e.CanTrust;
+        };
     }
+
+    private bool _refused;
 
     private static string P(string path) => Clean(path).Length == 0 ? "." : Clean(path);
 
@@ -216,6 +224,7 @@ public sealed class SftpRemote : Remote
                 return work(_client);
             }, ct);
         }
+        catch (Exception) when (_refused) { throw new IOException(TargetStore.PinChanged); }
         catch (SftpPathNotFoundException e) { throw new DirectoryNotFoundException(e.Message); }
         catch (SshAuthenticationException) { throw new IOException("Kullanıcı adı veya şifre kabul edilmedi."); }
         catch (Exception e) when (e is SshException or System.Net.Sockets.SocketException) { throw new IOException(e.Message, e); }
@@ -304,12 +313,21 @@ public sealed class FtpRemote : Remote
     {
         _client = new AsyncFtpClient(d.Host.Trim(), d.User.Trim(), d.Password, d.Port > 0 ? d.Port : 21);
         _client.Config.EncryptionMode = d.Tls ? FtpEncryptionMode.Explicit : FtpEncryptionMode.None;
-        // NAS cihazları çoğunlukla kendi imzaladığı sertifikayı kullanır.
-        _client.Config.ValidateAnyCertificate = true;
+        // NAS cihazları çoğunlukla kendi imzaladığı sertifikayı kullanır: geçerli zincirli sertifika kabul edilir, kendinden
+        // imzalı olan ilk bağlantıdaki parmak iziyle karşılaştırılır. Önceden her sertifika kabul ediliyordu.
+        _client.ValidateCertificate += (_, e) =>
+        {
+            if (e.PolicyErrors == System.Net.Security.SslPolicyErrors.None) { e.Accept = true; return; }
+            using var cert = new System.Security.Cryptography.X509Certificates.X509Certificate2(e.Certificate);
+            e.Accept = TargetStore.TrustServer(d, "SHA256:" + cert.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256));
+            _refused |= !e.Accept;
+        };
         _client.Config.TimeConversion = FtpDate.UTC;
         _client.Config.ConnectTimeout = 30000;
         _client.Config.RetryAttempts = 2;
     }
+
+    private bool _refused;
 
     private string P(string path) => Clean(path).Length == 0 ? _home! : _home!.TrimEnd('/') + "/" + Clean(path);
 
@@ -326,6 +344,7 @@ public sealed class FtpRemote : Remote
             }
             return await work(_client);
         }
+        catch (Exception) when (_refused) { throw new IOException(TargetStore.PinChanged); }
         catch (FluentFTP.Exceptions.FtpAuthenticationException) { throw new IOException("Kullanıcı adı veya şifre kabul edilmedi."); }
         catch (Exception e) when (e is FluentFTP.Exceptions.FtpException or System.Net.Sockets.SocketException or TimeoutException) { throw new IOException(e.InnerException?.Message ?? e.Message, e); }
         finally { _gate.Release(); }

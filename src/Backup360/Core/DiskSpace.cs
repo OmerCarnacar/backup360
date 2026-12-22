@@ -10,9 +10,12 @@ public sealed record DiskIssue(string Root, string Uses, long Free, long Total, 
 /// Yerel hedef diskin doluluk tahmini, saklama kuralları hesaba katılarak. DailyBytes: diski kullanan bütün işlerin
 /// günde yazdığı. DaysLeft: dolacağı gün; dolmuyorsa null. LowestFree: en dolu andaki boş alan. Reserve: aynı diskteki
 /// ara dosyalar için gereken pay. Unlimited: saklama kuralı olmayan işler. MaxKeepDays: sığan en uzun saklama süresi.
+/// Covered: disk doluyor ama "yer kalmazsa en eskileri sil" açık olduğundan yedek yine sığar. StoredDays, StoredBytes: bu işin
+/// diskte duran yedekleri. OtherBackups: aynı diskteki diğer işlerin yedekleri.
 /// </summary>
 public sealed record DiskForecast(string Root, long Free, long Total, long DailyBytes, double? DaysLeft,
-    long LowestFree = 0, long Reserve = 0, IReadOnlyList<string>? Unlimited = null, int? MaxKeepDays = null, bool DeletesOldest = false)
+    long LowestFree = 0, long Reserve = 0, IReadOnlyList<string>? Unlimited = null, int? MaxKeepDays = null, bool DeletesOldest = false,
+    bool Covered = false, int StoredDays = 0, long StoredBytes = 0, long OtherBackups = 0)
 {
     public bool Tight => DaysLeft == null && DailyBytes > 0 && LowestFree < Reserve;
 }
@@ -135,8 +138,11 @@ public static class DiskSpace
                     var (f, low) = DiskOutlook.Simulate(streams.Select(x => x.Job == job ? x.Stream with { KeepDays = keep + extra } : x.Stream).ToList(), m.Free, DateTime.Today);
                     if (f == null && low >= reserve) fits = keep;
                 }
+            var own = streams.Where(x => x.Job == job).SelectMany(x => x.Stream.Stored).ToList();
+            var covered = full != null && all.Any(x => x.DeletesOldest) && DiskOutlook.Simulate(all, m.Free, DateTime.Today, force: true).FullAfter == null;
             result.Add(new DiskForecast(m.Root, m.Free, m.Total, daily, full, lowest, reserve,
-                streams.Where(x => !x.Stream.Limited).Select(x => x.Job.Name).Distinct().ToList(), fits, job.DeleteOldestWhenFull));
+                streams.Where(x => !x.Stream.Limited).Select(x => x.Job.Name).Distinct().ToList(), fits, job.DeleteOldestWhenFull,
+                covered, own.Select(x => x.Day).Distinct().Count(), own.Sum(x => x.Bytes), streams.Where(x => x.Job != job).Sum(x => x.Stream.Stored.Sum(y => y.Bytes))));
         }
         return result;
     }
@@ -153,6 +159,9 @@ public static class DiskSpace
     {
         var advice = f.MaxKeepDays is { } keep ? $" Dolmaması için bu işte en çok {keep} günlük yedek saklayın." : " Saklama süresini kısaltmak yetmiyor; disk büyütülmeli ya da başka bir hedef seçilmeli.";
         if (f.DeletesOldest) advice += " Yer kalmazsa bu işin en eski yedekleri sırayla silinir.";
+        if (f.Covered)
+            return "saklama süresinin tamamı diske sığmıyor. Yedek yine alınır: yer açmak için en eski yedekler süresinden önce silinir."
+                + (f.MaxKeepDays is { } days ? $" Diske {days} günlük yedek sığıyor." : "");
         if (f.DaysLeft is not { } left)
             return f.Tight
                 ? $"eski yedekler silindiği için dolmaz, ama en dolu anda yalnızca yaklaşık {Size(Math.Max(0, f.LowestFree))} boş kalır; aynı diskteki ara dosyalara yetmeyebilir.{advice}"
@@ -161,6 +170,13 @@ public static class DiskSpace
         var when = left >= DiskOutlook.Horizon ? "2 yıldan uzun sürede dolar." : $"yaklaşık {Math.Floor(left):0} gün sonra dolar.";
         var why = f.Unlimited is { Count: > 0 } names ? $"eski yedekler silinmediği için ({string.Join(", ", names)}) " : "saklama kuralına rağmen ";
         return why + when + (left >= DiskOutlook.Horizon ? "" : advice);
+    }
+
+    /// <summary>Diski neyin doldurduğu; uyarının nedeni rakamlardan görülür.</summary>
+    public static string Usage(DiskForecast f)
+    {
+        var other = Math.Max(0, f.Total - f.Free - f.StoredBytes - f.OtherBackups);
+        return $"Diskte bu işin {f.StoredDays} günlük yedeği {Size(f.StoredBytes)}, diğer işlerin yedekleri {Size(f.OtherBackups)}, başka dosyalar {Size(other)}; günde yaklaşık {Size(f.DailyBytes)} yazılıyor.";
     }
 
     /// <summary>
@@ -199,17 +215,21 @@ public static class DiskSpace
                     $"{root} diski dolmak üzere: boş {Size(d.Free)} (%{percent:0}). Kullanan: {uses}."));
         }
         // Saklama kuralına göre bir sonraki yedek sığmıyorsa hata; birkaç gün içinde dolacaksa önceden uyarı.
-        foreach (var job in jobs)
-            foreach (var f in Forecast(job, measure))
-            {
-                if (f.DailyBytes <= 0 || !disks.TryGetValue(f.Root, out var d) || issues.Any(i => i.Level == Problems.Error && string.Equals(i.Root, f.Root, StringComparison.OrdinalIgnoreCase))) continue;
-                var now = f.DaysLeft < 1;
-                if (!now && (job.Schedule.Type == "none" || !(f.DaysLeft < WarnDays))) continue;
-                issues.RemoveAll(i => string.Equals(i.Root, f.Root, StringComparison.OrdinalIgnoreCase));
-                issues.Add(new DiskIssue(f.Root, string.Join(", ", d.Uses), f.Free, f.Total, d.Need, now ? Problems.Error : Problems.Warning,
-                    now ? $"{f.Root} diskinde yer yetersiz ({job.Name}): boş {Size(f.Free)}, eski yedekler silindikten sonra da bir sonraki yedeğe yer yetmiyor.{(f.MaxKeepDays is { } k ? $" Bu işte en çok {k} günlük yedek saklayın." : "")} Kullanan: {string.Join(", ", d.Uses)}."
-                        : $"{f.Root} diski dolacak ({job.Name}): boş {Size(f.Free)}, günde yaklaşık {Size(f.DailyBytes)} yazılıyor; {Outlook(f)}"));
-            }
+        // Aynı diske yazan işlerden saklama süresi kısalınca sorunu çözen iş, yoksa en çok yer kaplayan iş söylenir.
+        var said = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (job, f) in jobs.SelectMany(j => Forecast(j, measure).Select(f => (Job: j, Forecast: f)))
+                     .OrderByDescending(x => x.Forecast.MaxKeepDays != null).ThenByDescending(x => x.Forecast.StoredBytes))
+        {
+            if (f.DailyBytes <= 0 || !disks.TryGetValue(f.Root, out var d) || issues.Any(i => i.Level == Problems.Error && string.Equals(i.Root, f.Root, StringComparison.OrdinalIgnoreCase))) continue;
+            // Yer açmak için eski yedek silinecekse yedek alınır: hata değil uyarı. Önceden her gün "yer yetmiyor" hatası çıkıyordu.
+            var now = f.DaysLeft < 1 && !f.Covered;
+            if (!now && (job.Schedule.Type == "none" || !(f.DaysLeft < WarnDays) || said.Contains(f.Root))) continue;
+            said.Add(f.Root);
+            issues.RemoveAll(i => string.Equals(i.Root, f.Root, StringComparison.OrdinalIgnoreCase));
+            issues.Add(new DiskIssue(f.Root, string.Join(", ", d.Uses), f.Free, f.Total, d.Need, now ? Problems.Error : Problems.Warning,
+                now ? $"{f.Root} diskinde yer yetersiz ({job.Name}): boş {Size(f.Free)}, eski yedekler silindikten sonra da bir sonraki yedeğe yer yetmiyor.{(f.MaxKeepDays is { } k ? $" Bu işte en çok {k} günlük yedek saklayın." : "")} {Usage(f)} Kullanan: {string.Join(", ", d.Uses)}."
+                    : $"{f.Root} diski dolacak ({job.Name}): boş {Size(f.Free)}; {Outlook(f)} {Usage(f)}"));
+        }
         return issues;
     }
 

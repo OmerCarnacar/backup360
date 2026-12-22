@@ -73,6 +73,30 @@ public class RestoreTests
         Assert.Equal(before, Directory.GetDirectories(root).Length);
     }
 
+    /// <summary>
+    /// Hedefte yedek, geçerli ama başka içerikli bir arşivle değiştirilir. Hedefin bildirdiği parmak izi de değiştiği için
+    /// önceden geri yükleme başkasının içeriğini getiriyordu; şimdi gönderirken kaydedilen parmak iziyle karşılaştırılır.
+    /// </summary>
+    [Fact]
+    public async Task Archive_replaced_on_the_target_is_refused_by_the_fingerprint_recorded_at_upload()
+    {
+        using var s = new Sandbox();
+        var ours = new Job { Name = "Bizim", Mode = "archive", Sources = new() { s.Tree("Asil") }, Formats = new() { "zip" }, Targets = new() { "gdrive" } };
+        var other = new Job { Name = "Baska", Mode = "archive", Sources = new() { s.Tree("Sahte") }, Formats = new() { "zip" }, Targets = new() { "nas" } };
+        Db.Save(ours);
+        Db.Save(other);
+        Assert.Equal("success", (await BackupRunner.RunAsync(ours.Id, null, default)).Status);
+        Assert.Equal("success", (await BackupRunner.RunAsync(other.Id, null, default)).Status);
+        var real = Directory.GetFiles(s.Cloud1, "*.zip", SearchOption.AllDirectories).Single();
+        File.Copy(Directory.GetFiles(s.Cloud2, "*.zip", SearchOption.AllDirectories).Single(), real, true);
+
+        var point = (await RestoreCatalog.ListAsync(ours, default)).Single();
+        var root = Directory.CreateDirectory(Path.Combine(s.Root, "don")).FullName;
+        var e = await Assert.ThrowsAsync<BackupCorruptException>(() => RestoreEngine.RestoreFilesAsync(point, root, Log, null, default));
+        Assert.Contains("gönderildiği andaki parmak iziyle aynı değil", e.Message);
+        Assert.Empty(Directory.GetDirectories(root));
+    }
+
     [Fact]
     public async Task Folder_based_mirror_and_each_subfolder_restore()
     {

@@ -813,6 +813,14 @@ public static class BackupRunner
         if (deleted > 0) run.Log.Write($"Saklama kuralı: süresi geçen {deleted} eski yedek, yeni yedekten önce silindi.");
     }
 
+    /// <summary>
+    /// Yeni yedekten önce hedefte yer açar. "Yer kalmazsa en eskileri sil" açıksa yetecek kadar eski yedek silinir;
+    /// kapalıysa yalnızca saklama süresi bugün zaten dolan yedekler birkaç dakika erken silinir.
+    /// </summary>
+    private static Task<int> RoomAsync(Job job, string target, string folder, long need, RunLog log, CancellationToken ct) => job.DeleteOldestWhenFull
+        ? Cloud.MakeRoomAsync(target, folder, need, log.Write, ct)
+        : Cloud.MakeRoomAsync(target, folder, need, log.Write, ct, null, job.KeepDays, RetentionSuffix(job));
+
     /// <summary>SQL Server işinde saklama kuralı yalnızca işin kendi türündeki yedeklere ("_FULL", "_DIFF", "_LOG") uygulanır.</summary>
     public static string? RetentionSuffix(Job job) => job.Mode == "database" && job.DbEngine == "mssql" ? "_" + job.DbType.ToUpperInvariant() : null;
 
@@ -1019,13 +1027,19 @@ public static class BackupRunner
                     var reserved = false;
                     try
                     {
-                        if (job.DeleteOldestWhenFull)
+                        // Kutu kapalıyken de yer yetmezse süresi bugün dolan yedek yenisinden önce silinir: disk tahmini
+                        // (DiskOutlook) bunu varsayıyordu ama iş yapmıyordu, yeni yedek sığmayabiliyordu.
+                        if (job.DeleteOldestWhenFull || job.KeepDays > 0)
                         {
                             // Aynı anda süren diğer gönderimlerin yeri de hesaba katılır; silme ve saklama kuralı sırayla çalışır.
                             await run.Retention.WaitAsync(ct);
                             try
                             {
-                                await Cloud.MakeRoomAsync(target, run.BaseFolder, size + run.Reserved(target), log.Write, ct);
+                                try { await RoomAsync(job, target, run.BaseFolder, size + run.Reserved(target), log, ct); }
+                                catch (Exception e) when (!job.DeleteOldestWhenFull && e is not OperationCanceledException and not OutOfMemoryException)
+                                {
+                                    log.Write($"  not: {target} hedefinde süresi dolan yedekler önceden silinemedi: {e.Message}");
+                                }
                                 run.Reserve(target, size);
                                 reserved = true;
                             }
@@ -1210,7 +1224,7 @@ public static class BackupRunner
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write("  not: çalışma klasörü taranamadı: " + e.Message); }
                 // SQL yedeği hedefle aynı diske yazılıyorsa, yazılmadan önce o hedefte yer açılır.
-                var sameDisk = job.DeleteOldestWhenFull
+                var sameDisk = job.DeleteOldestWhenFull || job.KeepDays > 0
                     ? job.Targets.Where(t => Cloud.LocalRoot(t) is { } root && string.Equals(Path.GetPathRoot(Path.GetFullPath(root)), Path.GetPathRoot(Path.GetFullPath(dir)), StringComparison.OrdinalIgnoreCase)).ToList()
                     : new List<string>();
                 if (chosen.Any(d => d.InAg) && await CheckAlwaysOnAsync(job, log, ct))
@@ -1257,7 +1271,13 @@ public static class BackupRunner
                             // Tahmin: sıkıştırılmış SQL yedeği veri boyutunun yaklaşık yarısından küçüktür.
                             if (job.DbType == "full" && sizes.GetValueOrDefault(db.Name) is > 0 and var dataBytes)
                                 foreach (var target in sameDisk)
-                                    await Cloud.MakeRoomAsync(target, baseFolder, compress ? dataBytes / 2 : dataBytes, log.Write, ct);
+                                {
+                                    try { await RoomAsync(job, target, baseFolder, compress ? dataBytes / 2 : dataBytes, log, ct); }
+                                    catch (Exception e) when (!job.DeleteOldestWhenFull && e is not OperationCanceledException and not OutOfMemoryException)
+                                    {
+                                        log.Write($"  not: {target} hedefinde süresi dolan yedekler önceden silinemedi: {e.Message}");
+                                    }
+                                }
                             await MsSql.BackupAsync(job, db, job.DbType, decision.CopyOnly, path, progress.Percent, ct, compress);
                             taken = true;
                             if (job.LowImpact && db.Role == "SECONDARY" && await ReportRedoAsync(job, db.Name, log, ct)) restoreSkipped = true;

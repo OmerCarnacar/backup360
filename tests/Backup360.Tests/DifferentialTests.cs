@@ -168,6 +168,17 @@ public class DifferentialTests
         var capacity = Used() + Cloud.RoomMargin + 500;
         long? Free() => capacity - Used();
 
+        // Kutu kapalı iş: yalnızca kendi türünde ve süresi bugün dolan yedek silinir; daha yenisine ve başka işe dokunulmaz.
+        var due = Put($"MUH_FULL_{Stamp(4)}.7z");
+        var dueNew = Put($"MUH_FULL_{Stamp(3)}.7z");
+        var last = Put($"MUH_FULL_{Stamp(1)}.7z");
+        Assert.Equal(1, await Cloud.MakeRoomAsync("gdrive", "gunluk", 1_000_000, null, default, () => 0, 4, "_FULL") - 1);   // erp4 de dolmuştu
+        Assert.False(File.Exists(due) || File.Exists(erp4));
+        Assert.True(File.Exists(dueNew) && File.Exists(last) && File.Exists(erp3) && File.Exists(a5) && File.Exists(a5diff));
+        File.Delete(dueNew);
+        File.Delete(last);
+        Put($"ERP_FULL_{Stamp(4)}.7z", day);
+
         // Yer yetiyorsa hiçbir şey silinmez.
         Assert.Equal(0, await Cloud.MakeRoomAsync("gdrive", "gunluk", 400, null, default, Free));
         Assert.Equal(8, Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length);
