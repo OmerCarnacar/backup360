@@ -22,7 +22,8 @@ public static class PendingLogs
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new(); }
     }
 
-    public static void Keep(Job job, string? dateFolder, string file, Action<string> log)
+    /// <summary>Doğrulanmış ama gönderilemeyen arşivi saklar. Saklanabildiyse true.</summary>
+    public static bool Keep(Job job, string? dateFolder, string file, Action<string> log)
     {
         try
         {
@@ -30,10 +31,58 @@ public static class PendingLogs
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target, true);
             log($"  not: gönderilemeyen log yedeği saklandı, sonraki çalışmada gönderilecek: {target}");
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             log($"  uyarı: gönderilemeyen log yedeği saklanamadı, log zincirinde boşluk oluştu; tam yedek alın: {Path.GetFileName(file)}: {e.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Alınmış ama arşivlenip gönderilememiş ham log yedekleri (Ad_LOG_yyyyMMdd-HHmmss.trn). Gönderilmeye hazır
+    /// arşivlerden ayrı tutulur: ham dosya parolasız ve sıkıştırılmamıştır, olduğu gibi gönderilmez; sonraki çalışmada
+    /// kendi zaman damgasıyla arşivlenir, doğrulanır ve gönderilir.
+    /// </summary>
+    public static string RawFolder(long jobId) => Path.Combine(WorkFolder.Chosen ?? AppPaths.DataDir, "_bekleyen", $"is-{jobId}-ham");
+
+    /// <summary>Bekleyen ham log yedekleri, alınış sırasıyla (adlarındaki damga).</summary>
+    public static List<string> Raw(Job job)
+    {
+        try
+        {
+            var root = RawFolder(job.Id);
+            return Directory.Exists(root) ? Directory.EnumerateFiles(root, "*.trn").OrderBy(f => Stamp(f), StringComparer.Ordinal).ToList() : new();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new(); }
+    }
+
+    private static string Stamp(string file) => System.Text.RegularExpressions.Regex.Match(Path.GetFileName(file), @"_(\d{8}-\d{6})\.trn$", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Groups[1].Value;
+
+    /// <summary>
+    /// Ham log yedeğini silinmekten korur: bekleme klasörüne taşınır, sonraki çalışmada arşivlenip gönderilir.
+    /// Önceden doğrulama, sıkıştırma ya da gönderim hatasında, iş durdurulunca ya da yarım kalınca dosya siliniyor,
+    /// SQL Server o log parçasını bir daha vermediği için zincir kopuyordu. Taşınamazsa dosya yerinde bırakılır.
+    /// </summary>
+    public static void Rescue(Job job, string file, Action<string> log)
+    {
+        try
+        {
+            if (!File.Exists(file)) return;
+            var root = RawFolder(job.Id);
+            if (string.Equals(Path.GetFullPath(Path.GetDirectoryName(file)!).TrimEnd('\\'), Path.GetFullPath(root).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            {
+                log($"  not: log yedeği yine gönderilemedi, bekliyor; sonraki çalışmada yeniden denenecek: {Path.GetFileName(file)}");
+                return;
+            }
+            Directory.CreateDirectory(root);
+            File.Move(file, Path.Combine(root, Path.GetFileName(file)), true);
+            log($"  not: alınmış log yedeği korundu, sonraki çalışmada arşivlenip gönderilecek: {Path.GetFileName(file)}");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            log($"  uyarı: log yedeği bekleme klasörüne taşınamadı, yerinde bırakıldı: {file}: {e.Message}");
         }
     }
 }

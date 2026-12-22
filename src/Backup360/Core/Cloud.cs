@@ -708,7 +708,10 @@ public static class Cloud
                 log?.Invoke($"  yarım kalmış kopya silindi: {target}:{Remote.Join(folder, half.Path)} ({half.Size / 1073741824.0:0.##} GB)");
             }
             var sizes = all.Where(i => !i.IsDir).GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Size, StringComparer.OrdinalIgnoreCase);
-            var old = Expired(sizes.Keys, extension, keep, keepDays, DateTime.Now, onePerDay, itemSuffix);
+            var fulls = itemSuffix == LogSuffix ? NewestFulls(sizes.Keys) : null;
+            var old = Expired(sizes.Keys, extension, keep, keepDays, DateTime.Now, onePerDay, itemSuffix, fulls);
+            if (fulls != null && Expired(sizes.Keys, extension, keep, keepDays, DateTime.Now, onePerDay, itemSuffix).Count - old.Count is > 0 and var held)
+                log?.Invoke($"  not: süresi geçen {held} log yedeği silinmedi: en yeni tam yedekten sonraki loglar geri dönüş için gerekli. Tam yedek alındıkça silinirler.");
 
             foreach (var path in old)
             {
@@ -745,7 +748,10 @@ public static class Cloud
     /// Saklama kuralının sileceği yedekler. Silme ve iş penceresindeki saklama açıklaması aynı kararı kullanır.
     /// Her öğenin en yeni kopyası hiçbir kuralla silinmez; kalan bir fark yedeğinin dayandığı tam yedek de silinmez.
     /// </summary>
-    public static List<string> Expired(IEnumerable<string> paths, string extension, int keep, int keepDays, DateTime now, bool onePerDay = false, string? itemSuffix = null)
+    /// <param name="fulls">Log yedeklerinde: veritabanı başına en yeni tam yedeğin damgası (<see cref="NewestFulls"/>). Ondan sonraki
+    /// loglar süresi geçse de silinmez; silinirse en yeni tam yedekten ileri gidilemez.</param>
+    public static List<string> Expired(IEnumerable<string> paths, string extension, int keep, int keepDays, DateTime now, bool onePerDay = false, string? itemSuffix = null,
+        IReadOnlyDictionary<string, string>? fulls = null)
     {
         if (keep <= 0 && keepDays <= 0 && !onePerDay) return new();
         var cutoff = keepDays > 0 ? now.AddDays(-keepDays) : DateTime.MinValue;
@@ -759,9 +765,39 @@ public static class Cloud
                 var drop = new HashSet<int>(Enumerable.Range(1, Math.Max(0, list.Count - 1))
                     .Where(i => (keep > 0 && i >= keep) || list[i].Time < cutoff || (onePerDay && list[i].Stamp[..8] == list[i - 1].Stamp[..8])));
                 Differential.ProtectBases(list.Select(x => (x.Stamp, x.Base)).ToList(), drop);
+                if (NeededFrom(g.Key, fulls) is { } from) drop.RemoveWhere(i => string.CompareOrdinal(list[i].Stamp, from) >= 0);
                 return drop.Select(i => list[i].Path);
             })
             .ToList();
+    }
+
+    public const string LogSuffix = "_LOG";
+
+    /// <summary>Log yedeği öğesi ("ERP_LOG") için korunması gereken ilk damga: aynı veritabanının en yeni tam yedeği.</summary>
+    private static string? NeededFrom(string item, IReadOnlyDictionary<string, string>? fulls) =>
+        fulls != null && item.EndsWith(LogSuffix, StringComparison.OrdinalIgnoreCase) && fulls.TryGetValue(item[..^LogSuffix.Length], out var stamp) ? stamp : null;
+
+    private static readonly Regex FullName = new(@"(?:^|/)(?<db>[^/]+)_FULL_(?<stamp>\d{8}-\d{6})\.[A-Za-z0-9.]+$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Veritabanı başına en yeni SQL Server tam yedeğinin damgası: verilen dosya adlarından ve kayıtlı yedeklerden
+    /// (tam yedek başka hedefte ya da başka işin klasöründe olabilir). Log saklaması ve yer açma bundan sonraki logları
+    /// silmez. Önceden tam yedek günlerce alınamazsa loglar süresi geçince siliniyor, kalan tam yedekten ileri gidilemiyordu.
+    /// </summary>
+    public static Dictionary<string, string> NewestFulls(IEnumerable<string> names)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string path)
+        {
+            var m = FullName.Match(path);
+            if (!m.Success) return;
+            var (db, stamp) = (m.Groups["db"].Value, m.Groups["stamp"].Value);
+            if (!map.TryGetValue(db, out var seen) || string.CompareOrdinal(stamp, seen) > 0) map[db] = stamp;
+        }
+        foreach (var name in names) Add(name);
+        try { foreach (var path in Db.Query(@"SELECT path FROM backup_files WHERE status<>'missing' AND path LIKE '%\_FULL\_%' ESCAPE '\'", r => r.GetString(0))) Add(path); }
+        catch (Microsoft.Data.Sqlite.SqliteException) { }
+        return map;
     }
 
     /// <summary>Hedef bu bilgisayarın eriştiği bir klasörse (yerel disk, ağ sürücüsü) yolu; bulut ve sunucu hedeflerinde null.</summary>
@@ -786,9 +822,13 @@ public static class Cloud
         return UseAsync(target, async r =>
         {
             var pattern = new Regex(@"^(?:\d{4}-\d{2}-\d{2}/|\d{2}-\d{2}-\d{4}_\d{2}_\d{2}/)?(?<item>.+)_(?<stamp>\d{8}-\d{6})\.(?<ext>[A-Za-z0-9.]+)$", RegexOptions.CultureInvariant);
-            var candidates = (await r.ListTreeAsync(folder, false, ct)).Where(i => !i.IsDir)
+            var files = (await r.ListTreeAsync(folder, false, ct)).Where(i => !i.IsDir).ToList();
+            // Tam, fark ve log yedekleri aynı klasörde durur: en yeni tam yedekten sonraki loglar yer açmak için de silinmez.
+            var fulls = NewestFulls(files.Select(i => i.Path));
+            var candidates = files
                 .Select(i => (i.Path, i.Size, Match: pattern.Match(i.Path)))
                 .Where(x => x.Match.Success)
+                .Where(x => NeededFrom(x.Match.Groups["item"].Value, fulls) is not { } from || string.CompareOrdinal(x.Match.Groups["stamp"].Value, from) < 0)
                 .Select(x =>
                 {
                     var (item, baseStamp) = Differential.Split(x.Match.Groups["item"].Value);

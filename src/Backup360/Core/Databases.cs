@@ -580,7 +580,11 @@ public static class MsSql
                 try { await RunWithProgressAsync(j, $"RESTORE {(isLog ? "LOG" : "DATABASE")} {db} FROM DISK = @p WITH {string.Join(", ", options)}", files[i], percent, ct); }
                 catch (SqlException e) when (isLog && e.Errors.Cast<SqlError>().Any(x => x.Number == 4326))
                 {
-                    // Tam yedek sürerken alınmış log yedeği: içindekiler tam yedekte zaten var, atlanır.
+                    // Tam yedek sürerken alınmış log yedeği: içindekiler tam yedekte zaten var, atlanır. Seçilen (son) log
+                    // atlanıyorsa tam yedek o andan sonra alınmıştır: devam edilirse veritabanı seçilen zamana değil, tam
+                    // yedeğin alındığı ana döner. Önceden bu sessizce "başarılı" bitiyordu.
+                    if (i == files.Count - 1 && i > 0)
+                        throw new InvalidOperationException($"Seçilen log noktası ({Path.GetFileName(files[i])}) tam yedekten öncesine ait; bu tam yedekle o ana dönülemez. Daha yeni bir log noktası seçin ya da daha eski bir tam yedeğin loglarını kullanın.", e);
                 }
                 catch (SqlException e) when (isLog && e.Errors.Cast<SqlError>().Any(x => x.Number == 4305))
                 {

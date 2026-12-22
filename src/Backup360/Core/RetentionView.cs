@@ -63,7 +63,8 @@ public static class RetentionView
             var owned = files.Where(f => mine.Owns(Relative(mine.Dir, f))).ToList();
             var names = owned.Select(f => Relative(mine.Dir, f)).ToList();
             var overdue = mine.Archives
-                ? mine.Extensions.SelectMany(e => Cloud.Expired(names, e, job.Keep, job.KeepDays, at, job.OnePerDay, mine.Suffix)).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                ? mine.Extensions.SelectMany(e => Cloud.Expired(names, e, job.Keep, job.KeepDays, at, job.OnePerDay, mine.Suffix,
+                    mine.Suffix == Cloud.LogSuffix ? Cloud.NewestFulls(names) : null)).ToHashSet(StringComparer.OrdinalIgnoreCase)
                 : new HashSet<string>();
             var stamps = owned.Select(f => mine.Extensions.Select(e => Cloud.ParseBackup(Relative(mine.Dir, f), e, mine.Suffix)).OfType<Cloud.BackupName>().First().Time).ToList();
 

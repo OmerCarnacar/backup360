@@ -6,6 +6,33 @@ namespace Backup360.Tests;
 /// <summary>Buluta göndermeden yalnızca yerel klasöre yedekleme ve ikisinin birlikte kullanımı.</summary>
 public class LocalOnlyTests
 {
+    /// <summary>
+    /// Küçük dosya hedefe önce geçici adla yazılır. Önceden doğrudan son adına yazılıyordu: kopya yarıda kalınca yarım
+    /// dosya en yeni yedek gibi görünüyordu. Başarısız kopya eski sağlam kopyayı bozmaz, geride yarım dosya bırakmaz.
+    /// </summary>
+    [Fact]
+    public async Task Small_file_copy_never_leaves_a_half_file_under_the_final_name()
+    {
+        using var s = new Sandbox();
+        var src = Directory.CreateDirectory(Path.Combine(s.Root, "kaynak")).FullName;
+        var file = Path.Combine(src, "ERP_LOG_20261222-010000.7z");
+        File.WriteAllText(file, "yeni");
+        var target = Directory.CreateDirectory(Path.Combine(s.Cloud2, "gece")).FullName;
+        var old = Path.Combine(target, Path.GetFileName(file));
+        File.WriteAllText(old, "eski");
+        File.SetAttributes(old, FileAttributes.ReadOnly);   // salt okunur eski kopya da değiştirilebilir
+
+        // Kaynak okunamıyor: kopya başarısız, eski kopya yerinde, yarım dosya yok.
+        using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            await Assert.ThrowsAnyAsync<IOException>(() => Cloud.UploadAsync(file, "nas", "gece", null, null, default));
+        Assert.Equal("eski", File.ReadAllText(old));
+        Assert.Empty(Directory.GetFiles(target, "*" + Web.Partial));
+
+        await Cloud.UploadAsync(file, "nas", "gece", null, null, default);
+        Assert.Equal("yeni", File.ReadAllText(old));
+        Assert.Single(Directory.GetFiles(target));
+    }
+
     [Fact]
     public async Task Copy_on_disk_is_read_back_with_progress_and_can_be_canceled()
     {

@@ -26,7 +26,8 @@ public class RetentionViewTests
     public async Task Job_window_shows_what_is_kept_what_is_overdue_and_what_else_fills_the_disk()
     {
         using var s = new Sandbox();
-        var now = new DateTime(2026, 12, 21, 7, 0, 0);
+        // Silme gerçek saatle karar verir: tarih sabit olunca test ertesi gün bozuluyordu.
+        var now = DateTime.Today.AddHours(7);
         var full = SqlJob("Gece", "full");
         var log = SqlJob("GeceLog", "log");
         Db.Save(full);
@@ -55,7 +56,7 @@ public class RetentionViewTests
         Assert.Null(report.LastDeleted);
 
         var lines = RetentionView.Describe(full, report);
-        Assert.Contains("5 günlük yedeği duruyor (15.12–21.12 · 9 dosya", lines[0].Text);
+        Assert.Contains($"5 günlük yedeği duruyor ({now.AddDays(-6):dd.MM}–{now:dd.MM} · 9 dosya", lines[0].Text);
         Assert.Contains("4 günden eskiler silinir", lines[0].Text);
         Assert.Contains(lines, l => l.Danger && l.Text.Contains("silinmemiş 1 yedek", StringComparison.Ordinal));
         Assert.Contains(lines, l => l.Text.Contains("dokunmadığı 1 dosya", StringComparison.Ordinal));

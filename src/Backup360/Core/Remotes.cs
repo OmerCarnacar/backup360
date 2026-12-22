@@ -326,14 +326,26 @@ public sealed class LocalRemote(string root) : Remote
         var size = new FileInfo(local).Length;
         if (size < StreamFrom)
         {
-            // Küçük dosyada Windows'un kendi kopyalaması en hızlısıdır; değiştirilme zamanını da korur.
+            // Küçük dosyada Windows'un kendi kopyalaması en hızlısıdır; değiştirilme zamanını da korur. Önce geçici adla
+            // yazılır, tamamlanınca adı verilir: önceden doğrudan son adına yazılıyordu, elektrik kesilince yarım dosya
+            // en yeni yedek gibi görünüyor ve saklama kuralı eski sağlam kopyayı siliyordu.
             ct.ThrowIfCancellationRequested();
-            try { File.Copy(local, full, true); }
-            catch (UnauthorizedAccessException) when (File.Exists(full))
+            var temp = full + Web.Partial;
+            try
             {
-                // Hedefteki eski kopya salt okunursa üzerine yazılamaz.
-                File.SetAttributes(full, FileAttributes.Normal);
-                File.Copy(local, full, true);
+                File.Copy(local, temp, true);
+                try { File.Move(temp, full, true); }
+                catch (UnauthorizedAccessException) when (File.Exists(full))
+                {
+                    // Hedefteki eski kopya salt okunursa üzerine yazılamaz.
+                    File.SetAttributes(full, FileAttributes.Normal);
+                    File.Move(temp, full, true);
+                }
+            }
+            catch
+            {
+                try { File.Delete(temp); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                throw;
             }
             progress?.Invoke(size);
             return;

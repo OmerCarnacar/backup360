@@ -36,7 +36,7 @@ public static class Expiry
                         deleted += n;
                     }
                     catch (OperationCanceledException) { throw; }
-                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or Microsoft.Data.Sqlite.SqliteException or System.Net.Http.HttpRequestException or TimeoutException)
                     {
                         log($"  not: {job.Name}: {target} hedefinde eski yedekler silinemedi: {e.Message}");
                     }

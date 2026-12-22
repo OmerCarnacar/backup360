@@ -10,7 +10,10 @@ public static class BackupRunner
     public sealed record Outcome(string Status, string Detail, long Bytes);
 
     /// <summary>RemotePath: klasör olarak gönderimde gün klasörünün altındaki yol.</summary>
-    private sealed record Item(string Name, List<string> Paths, string? DateFolder, string? Fingerprint, string? RemotePath = null, bool Compressed = false);
+    /// <param name="Stamp">Arşiv adındaki zaman; boşsa çalışmanınki. Bekleyen log yedeği kendi alındığı zamanla arşivlenir.</param>
+    /// <param name="Settled">Öğe tüm biçim ve hedeflerde bitince (başarılı mı) çalışır.</param>
+    private sealed record Item(string Name, List<string> Paths, string? DateFolder, string? Fingerprint, string? RemotePath = null, bool Compressed = false,
+        string? Stamp = null, Action<bool>? Settled = null);
 
     /// <summary>Sıkıştırılmış, gönderim sırasında bekleyen arşiv.</summary>
     private sealed record Packed(Item Item, FormatDef Format, string Label, string File, ItemTracker Tracker);
@@ -613,12 +616,14 @@ public static class BackupRunner
 
         public void Done(bool ok)
         {
-            bool complete;
+            bool complete, last;
             lock (_gate)
             {
                 _ok &= ok;
-                complete = --_left == 0 && _ok;
+                last = --_left == 0;
+                complete = last && _ok;
             }
+            if (last) item.Settled?.Invoke(complete);
             if (!complete) return;
             // Parmak izi yazılamazsa öğe sonraki çalışmada yeniden yedeklenir; gönderim sırası bu yüzden durmamalı.
             try { if (item.Fingerprint != null) Db.SetFingerprint(job.Id, item.Name, item.Fingerprint); }
@@ -798,7 +803,9 @@ public static class BackupRunner
             {
                 try { deleted += await Cloud.ApplyRetentionAsync(target, run.BaseFolder, extension, job.Keep, job.KeepDays, run.Log.Write, ct, job.OnePerDay, RetentionSuffix(job)); }
                 catch (OperationCanceledException) { throw; }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or System.Net.Http.HttpRequestException or TimeoutException)
+                // Her hata yalnızca not olur, yedek yine alınır. Önceden ayar veritabanı o an meşgulse ("database is locked")
+                // bu hata yakalanmıyor, gece işi hiçbir şey yedeklemeden düşüyordu.
+                catch (Exception e) when (e is not OutOfMemoryException)
                 {
                     run.Log.Write($"  not: {target} hedefinde eski yedekler iş başında silinemedi: {e.Message}");
                 }
@@ -836,7 +843,7 @@ public static class BackupRunner
     private static async Task CompressItemAsync(ItemRun run, Item item, CancellationToken ct)
     {
         var (job, log) = (run.Job, run.Log);
-        var request = new ArchiveRequest(item.Paths, job.Excludes, Path.Combine(run.Work, $"{item.Name}_{run.Stamp}"), job.Level, run.Password, job.LowImpact, item.Compressed);
+        var request = new ArchiveRequest(item.Paths, job.Excludes, Path.Combine(run.Work, $"{item.Name}_{item.Stamp ?? run.Stamp}"), job.Level, run.Password, job.LowImpact, item.Compressed);
         var tracker = new ItemTracker(job, item, job.Formats.Count);
         string? stage = null;
         try
@@ -975,6 +982,7 @@ public static class BackupRunner
             var keepLocal = false;
             var ok = false;
             var verified = false;
+            var keptPending = false;
             try
             {
                 var size = new FileInfo(file).Length;
@@ -1070,10 +1078,11 @@ public static class BackupRunner
             {
                 run.Board.Remove(p.Label);
                 // SQL Server, log yedeğinin içeriğini bir daha vermez: gönderilemeyen dosya saklanır, sonraki çalışmada gönderilir.
-                if (!ok && verified && IsSqlLog(job)) PendingLogs.Keep(job, p.Item.DateFolder, file, log.Write);
+                if (!ok && verified && IsSqlLog(job)) keptPending = PendingLogs.Keep(job, p.Item.DateFolder, file, log.Write);
                 if (!keepLocal) TryDelete(file);
             }
-            p.Tracker.Done(ok);
+            // Doğrulanmış arşiv saklandıysa log parçası kaybolmadı: ham dosyanın ayrıca korunmasına gerek yok.
+            p.Tracker.Done(ok || keptPending);
         }
     }
 
@@ -1192,6 +1201,8 @@ public static class BackupRunner
                     var orphans = OrphanWorkFiles(dir, chosen.Select(d => Cloud.SafeName(d.Name) + suffix), DateTime.Now);
                     foreach (var file in orphans)
                     {
+                        // Yarım kalan çalışmanın log yedeği silinmez: SQL Server o parçayı bir daha vermez. Bekletilir, bu çalışmada gönderilir.
+                        if (IsSqlLog(job)) { PendingLogs.Rescue(job, file, log.Write); continue; }
                         try { var length = new FileInfo(file).Length; File.Delete(file); freed += length; log.Write($"  önceki çalışmadan kalan ara yedek silindi: {file}"); }
                         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"  not: kalan ara yedek silinemedi: {file} ({e.Message})"); }
                     }
@@ -1240,6 +1251,7 @@ public static class BackupRunner
                         var path = Path.Combine(dir, $"{name}_{stamp}.{(job.DbType == "log" ? "trn" : "bak")}");
                         progress.Stage("sqlbackup", db.Name);
                         log.Write($"[{db.Name}] SQL Server yedeği alınıyor ({job.DbType})...");
+                        var taken = false;
                         try
                         {
                             // Tahmin: sıkıştırılmış SQL yedeği veri boyutunun yaklaşık yarısından küçüktür.
@@ -1247,6 +1259,7 @@ public static class BackupRunner
                                 foreach (var target in sameDisk)
                                     await Cloud.MakeRoomAsync(target, baseFolder, compress ? dataBytes / 2 : dataBytes, log.Write, ct);
                             await MsSql.BackupAsync(job, db, job.DbType, decision.CopyOnly, path, progress.Percent, ct, compress);
+                            taken = true;
                             if (job.LowImpact && db.Role == "SECONDARY" && await ReportRedoAsync(job, db.Name, log, ct)) restoreSkipped = true;
                             progress.Stage("sqlverify", db.Name);
                             log.Write($"[{db.Name}] RESTORE VERIFYONLY...");
@@ -1282,11 +1295,13 @@ public static class BackupRunner
                         catch (Microsoft.Data.SqlClient.SqlException e) when (BackupHealth.IsCorruption(e))
                         {
                             TryDelete(path);
-                            throw new BackupCorruptException($"SQL Server yedeği bozuk, gönderilmedi: {e.Message}", e);
+                            throw new BackupCorruptException($"SQL Server yedeği bozuk, gönderilmedi: {e.Message}" + (IsSqlLog(job) ? BrokenChain : ""), e);
                         }
                         catch
                         {
-                            TryDelete(path);
+                            // Alınmış log yedeği silinmez (iptal, doğrulama ya da bağlantı hatası): bekletilir, sonraki çalışmada gönderilir.
+                            if (taken && IsSqlLog(job)) PendingLogs.Rescue(job, path, log.Write);
+                            else TryDelete(path);
                             throw;
                         }
                         if (!File.Exists(path))
@@ -1397,11 +1412,16 @@ public static class BackupRunner
                 break;
         }
 
-        var run = new ItemRun(job, work, baseFolder, stamp, password, log, plan.Count * job.Formats.Count) { Warnings = warnings, Hint = notice, LocalFolder = WorkFolder.RunDirectory(space.Store, runFolder) };
+        var rescued = IsSqlLog(job) ? PendingLogs.Raw(job) : new List<string>();
+        var run = new ItemRun(job, work, baseFolder, stamp, password, log, (plan.Count + rescued.Count) * job.Formats.Count) { Warnings = warnings, Hint = notice, LocalFolder = WorkFolder.RunDirectory(space.Store, runFolder) };
         run.Errors.AddRange(preErrors);
         progress.Board = run.Board;
         if (IsSqlLog(job)) await SendPendingLogsAsync(run, ct);
-        await RunPipelineAsync(run, () => ProduceAndCompressAsync(run, plan, today, () => restoreSkipped, progress, ct), ct);
+        await RunPipelineAsync(run, async () =>
+        {
+            await CompressRescuedLogsAsync(run, rescued, ct);
+            await ProduceAndCompressAsync(run, plan, today, () => restoreSkipped, progress, ct);
+        }, ct);
         PruneStore(space, log);
 
         if (plan.Count == 0 && run.Errors.Count == 0)
@@ -1454,6 +1474,7 @@ public static class BackupRunner
                 var name = plan[i].Name;
                 string? file = null;
                 var compressed = false;
+                var handed = false;
                 try
                 {
                     // Sıkıştırma yokken beklenen yedek ana göstergede; sıkıştırma başlayınca sıradaki yedek alt satırda görünür.
@@ -1465,7 +1486,11 @@ public static class BackupRunner
                         next = Start(i + 1);   // hata da olsa sıradaki yedek başlar
                     }
                     run.Warnings |= restoreSkipped();
-                    await CompressItemAsync(run, new Item(name, new List<string> { file }, today, null, Compressed: compressed), ct);
+                    var raw = file;
+                    // Log yedeğinin ham dosyası, arşivi doğrulanıp gönderilene ya da saklanana dek tutulur.
+                    Action<bool>? settled = IsSqlLog(run.Job) ? ok => SettleRawLog(run, raw, ok) : null;
+                    await CompressItemAsync(run, new Item(name, new List<string> { file }, today, null, Compressed: compressed, Settled: settled), ct);
+                    handed = settled != null;
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception e) when (e is not OutOfMemoryException)
@@ -1483,16 +1508,51 @@ public static class BackupRunner
                 }
                 finally
                 {
-                    if (file != null) TryDelete(file);
+                    if (file != null && !handed)
+                    {
+                        if (IsSqlLog(run.Job)) PendingLogs.Rescue(run.Job, file, run.Log.Write);
+                        else TryDelete(file);
+                    }
                 }
             }
         }
         finally
         {
-            // İptal ya da beklenmeyen hatada yarım kalan sıradaki yedek beklenir ve dosyası silinir.
+            // İptal ya da beklenmeyen hatada yarım kalan sıradaki yedek beklenir ve dosyası silinir; log yedeği bekletilir.
             if (next != null)
-                try { var (left, _) = await next; TryDelete(left); }
+                try
+                {
+                    var (left, _) = await next;
+                    if (IsSqlLog(run.Job)) PendingLogs.Rescue(run.Job, left, run.Log.Write);
+                    else TryDelete(left);
+                }
                 catch (Exception e) when (e is not OutOfMemoryException) { }
+        }
+    }
+
+    /// <summary>Log yedeğinin ham dosyası: arşivi her yere ulaştıysa silinir, ulaşmadıysa bekletilir.</summary>
+    private static void SettleRawLog(ItemRun run, string raw, bool ok)
+    {
+        if (ok) TryDelete(raw);
+        else PendingLogs.Rescue(run.Job, raw, run.Log.Write);
+    }
+
+    private static readonly Regex RawLogName = new(@"^(?<name>.+)_(?<stamp>\d{8}-\d{6})\.trn$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Önceki çalışmalarda alınmış ama arşivlenip gönderilememiş log yedekleri: kendi alındıkları zamanla arşivlenir,
+    /// doğrulanır ve gönderilir; geri yüklemede zincirdeki yerleri bu zamandır. Yine olmazsa beklemeye devam eder.
+    /// </summary>
+    private static async Task CompressRescuedLogsAsync(ItemRun run, IReadOnlyList<string> files, CancellationToken ct)
+    {
+        foreach (var file in files)
+        {
+            var m = RawLogName.Match(Path.GetFileName(file));
+            if (!m.Success || !DateTime.TryParseExact(m.Groups["stamp"].Value, "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var at)) continue;
+            run.Log.Write($"[{m.Groups["name"].Value}] önceki çalışmada alınmış log yedeği ({at:dd.MM.yyyy HH:mm:ss}) arşivlenip gönderiliyor");
+            var raw = file;
+            await CompressItemAsync(run, new Item(m.Groups["name"].Value, new List<string> { file }, at.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), null,
+                Stamp: m.Groups["stamp"].Value, Settled: ok => SettleRawLog(run, raw, ok)), ct);
         }
     }
 

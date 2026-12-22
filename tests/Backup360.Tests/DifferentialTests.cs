@@ -118,7 +118,8 @@ public class DifferentialTests
         var full2 = Put($"ERP_FULL_{Stamp(48)}.7z");
         var full1 = Put($"ERP_FULL_{Stamp(24)}.7z");
         var diff = Put($"ERP_DIFF_{Stamp(12)}.7z");
-        var logs = Enumerable.Range(1, 5).Select(h => Put($"ERP_LOG_{Stamp(h)}.7z")).ToList();
+        // Loglar en yeni tam yedekten önce: en yeni tam yedekten sonrakiler sayı kuralıyla da silinmez (ayrı testte).
+        var logs = Enumerable.Range(1, 5).Select(h => Put($"ERP_LOG_{Stamp(h + 29)}.7z")).ToList();
 
         var fullJob = new Job { Name = "Gece", Mode = "database", DbEngine = "mssql", DbType = "full" };
         var logJob = new Job { Name = "Gece Log", FolderName = "Gece", Mode = "database", DbEngine = "mssql", DbType = "log", RemoteFolder = "Yedek" };
@@ -189,6 +190,55 @@ public class DifferentialTests
 
         // Boş alan ölçülemiyorsa ve bulut hedefinde hiçbir şey silinmez.
         Assert.Equal(0, await Cloud.MakeRoomAsync("gdrive", "gunluk", 1_000_000, null, default, () => null));
+    }
+
+    /// <summary>
+    /// Tam yedek işi günlerce başarısız olur, log işi 4 gün saklar. Önceden süresi geçen loglar siliniyor, elde kalan
+    /// tek tam yedekten ileri gidilemiyordu; yer açarken de bu loglar siliniyordu. Şimdi en yeni tam yedekten sonraki
+    /// loglar korunur; yeni tam yedek alınınca eskileri yine silinir.
+    /// </summary>
+    [Fact]
+    public async Task Logs_after_the_newest_full_backup_are_kept_by_retention_and_when_making_room()
+    {
+        using var s = new Sandbox();
+        var root = Path.Combine(s.Cloud1, "gece");
+        string Stamp(int daysAgo, int hour) => DateTime.Today.AddDays(-daysAgo).AddHours(hour).ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        string Put(string name)
+        {
+            var path = Path.Combine(Directory.CreateDirectory(root).FullName, name);
+            File.WriteAllText(path, new string('x', 1000));
+            return path;
+        }
+        var olderFull = Put($"ERP_FULL_{Stamp(8, 1)}.7z");
+        var full = Put($"ERP_FULL_{Stamp(6, 1)}.7z");                  // son başarılı tam yedek: 6 gün önce
+        var beforeFull = Put($"ERP_LOG_{Stamp(7, 2)}.7z");             // ondan önceki log: gerekmez
+        var logs = Enumerable.Range(0, 7).Select(d => Put($"ERP_LOG_{Stamp(6 - d, 2)}.7z")).ToList();   // 6 gün önceden bugüne
+
+        // Saklama: 4 günden eski loglar en yeni tam yedekten sonraysa silinmez; öncesindeki silinir.
+        var lines = new List<string>();
+        Assert.Equal(1, await Cloud.ApplyRetentionAsync("gdrive", "gece", "7z", 0, 4, lines.Add, default, itemSuffix: "_LOG"));
+        Assert.False(File.Exists(beforeFull));
+        Assert.All(logs, l => Assert.True(File.Exists(l), l));
+        Assert.Contains(lines, l => l.Contains("log yedeği silinmedi"));
+        // Saklama açıklaması aynı kararı gösterir.
+        var names = Directory.GetFiles(root).Select(Path.GetFileName).ToList();
+        Assert.Empty(Cloud.Expired(names!, "7z", 0, 4, DateTime.Now, false, "_LOG", Cloud.NewestFulls(names!)));
+        Assert.Equal(3, Cloud.Expired(names!, "7z", 0, 4, DateTime.Now, false, "_LOG").Count);   // koruma olmadan 6, 5 ve 4 gün öncekiler silinirdi
+
+        // Yer açma: en yeni tam yedekten sonraki loglar ve en yeni tam yedek kalır; eski tam yedek gider.
+        long Used() => Directory.GetFiles(root).Sum(f => new FileInfo(f).Length);
+        var capacity = Used() + Cloud.RoomMargin;
+        Assert.Equal(1, await Cloud.MakeRoomAsync("gdrive", "gece", 1_000_000, null, default, () => capacity - Used()));
+        Assert.False(File.Exists(olderFull));
+        Assert.True(File.Exists(full));
+        Assert.All(logs, l => Assert.True(File.Exists(l), l));
+
+        // Yeni tam yedek alındı: artık ondan önceki eski loglar silinebilir.
+        Put($"ERP_FULL_{Stamp(1, 1)}.7z");
+        // 6, 5 ve 4 gün önceki loglar 4 günü doldurdu ve yeni tam yedekten önce; 3 gün öncesi kalır.
+        Assert.Equal(3, await Cloud.ApplyRetentionAsync("gdrive", "gece", "7z", 0, 4, null, default, itemSuffix: "_LOG"));
+        Assert.False(File.Exists(logs[0]) || File.Exists(logs[1]) || File.Exists(logs[2]));
+        Assert.True(File.Exists(logs[3]));
     }
 
     [Fact]

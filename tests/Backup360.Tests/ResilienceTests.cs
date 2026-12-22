@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using Backup360.Core;
 using Microsoft.Data.SqlClient;
@@ -129,6 +130,120 @@ public class ResilienceTests
 
         Assert.False(BackupRunner.WorthRetry(new BackupCorruptException("x")));
         Assert.True(BackupRunner.WorthRetry(new IOException("x")));
+    }
+
+    /// <summary>
+    /// Log yedeği alındıktan sonra iş durdurulur (doğrulama sırasında). Önceden dosya siliniyordu ve SQL Server o log
+    /// parçasını bir daha vermediği için zincir kopuyordu; şimdi bekletilir, sonraki çalışmada kendi zamanıyla gönderilir.
+    /// </summary>
+    [Fact]
+    public async Task Log_backup_taken_before_a_stop_is_kept_and_the_chain_restores_every_row()
+    {
+        using var s = new Sandbox();
+        var name = "b360_" + Guid.NewGuid().ToString("N")[..8];
+        var copy = name + "_geri";
+        var bak = Directory.CreateDirectory(Path.Combine(s.Root, "bak")).FullName;
+        await Sql($"CREATE DATABASE [{name}] ON (NAME=d, FILENAME='{s.Root}\\{name}.mdf') LOG ON (NAME=l, FILENAME='{s.Root}\\{name}.ldf'); ALTER DATABASE [{name}] SET RECOVERY FULL");
+        try
+        {
+            await Sql("CREATE TABLE t(id int); INSERT t VALUES (1)", name);
+            Job Make(string title, string type) => new()
+            {
+                Name = title, Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbAll = false, DbNames = new() { name }, DbBackupDir = bak,
+                DbType = type, DbCopyOnly = false, Formats = new() { "7z" }, Targets = new() { "nas" },
+            };
+            var full = Make("Gece", "full");
+            var logs = Make("Gece Log", "log");
+            Db.Save(full);
+            Db.Save(logs);
+            Assert.Equal("success", (await BackupRunner.RunAsync(full.Id, null, default)).Status);
+            await Task.Delay(1100);
+
+            // Log yedeği alındı, doğrulanırken iş durduruldu: ikinci satır yalnızca bu yedekte.
+            await Sql("INSERT t VALUES (2)", name);
+            using (var stop = new CancellationTokenSource())
+            {
+                var r = await BackupRunner.RunAsync(logs.Id, line => { if (line.Contains("RESTORE VERIFYONLY")) stop.Cancel(); }, stop.Token);
+                Assert.Equal("canceled", r.Status);
+            }
+            var waiting = Assert.Single(PendingLogs.Raw(logs));
+            Assert.Empty(Directory.GetFiles(bak, "*.trn"));
+            Assert.Empty(Files(s.Cloud2, "*_LOG_*.7z"));
+
+            await Task.Delay(1100);
+            await Sql("INSERT t VALUES (3)", name);
+            var lines = new List<string>();
+            Assert.Equal("success", (await BackupRunner.RunAsync(logs.Id, l => { lock (lines) lines.Add(l); }, default)).Status);
+            Assert.Empty(PendingLogs.Raw(logs));
+            Assert.Contains(lines, l => l.Contains("önceki çalışmada alınmış log yedeği"));
+            // Bekleyen yedek kendi alındığı zamanla adlandırılır: zincirde yeri doğru.
+            var stamp = Path.GetFileNameWithoutExtension(waiting)[^15..];
+            Assert.Single(Files(s.Cloud2, $"*_LOG_{stamp}.7z"));
+            Assert.Equal(2, Files(s.Cloud2, "*_LOG_*.7z").Length);
+
+            var points = await RestoreCatalog.ListAsync(logs, default);
+            Assert.Equal(2, points.Count);
+            await RestoreEngine.RestoreDatabaseAsync(points[0], points, copy, _ => { }, null, default);
+            Assert.Equal(3, await Sql("SELECT COUNT(*) FROM t", copy));
+        }
+        finally
+        {
+            await Drop(copy);
+            await Drop(name);
+        }
+    }
+
+    /// <summary>
+    /// Tam yedeğin adındaki zaman gerçek alınış anından önce olabilir (27 veritabanı aynı çalışma zamanıyla adlanır).
+    /// Seçilen log o tam yedekten önceye düşerse geri yükleme önceden sessizce tam yedeğin anına dönüp "başarılı"
+    /// bitiyordu; şimdi açık bir hatayla durur ve yarım veritabanı kalmaz.
+    /// </summary>
+    [Fact]
+    public async Task Restore_to_a_log_point_before_the_chosen_full_stops_instead_of_returning_a_later_state()
+    {
+        using var s = new Sandbox();
+        var name = "b360_" + Guid.NewGuid().ToString("N")[..8];
+        var copy = name + "_geri";
+        var bak = Directory.CreateDirectory(Path.Combine(s.Root, "bak")).FullName;
+        await Sql($"CREATE DATABASE [{name}] ON (NAME=d, FILENAME='{s.Root}\\{name}.mdf') LOG ON (NAME=l, FILENAME='{s.Root}\\{name}.ldf'); ALTER DATABASE [{name}] SET RECOVERY FULL");
+        try
+        {
+            await Sql("CREATE TABLE t(id int); INSERT t VALUES (1)", name);
+            Job Make(string title, string type) => new()
+            {
+                Name = title, Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbAll = false, DbNames = new() { name }, DbBackupDir = bak,
+                DbType = type, DbCopyOnly = false, Formats = new() { "7z" }, Targets = new() { "nas" },
+            };
+            var full = Make("Gece", "full");
+            var logs = Make("Gece Log", "log");
+            Db.Save(full);
+            Db.Save(logs);
+            Assert.Equal("success", (await BackupRunner.RunAsync(full.Id, null, default)).Status);
+            // Logun bir saniye öncesi ilk tam yedeğin adıyla çakışmasın.
+            await Task.Delay(2100);
+            await Sql("INSERT t VALUES (2)", name);
+            Assert.Equal("success", (await BackupRunner.RunAsync(logs.Id, null, default)).Status);
+            await Task.Delay(1100);
+            await Sql("INSERT t VALUES (3)", name);
+            Assert.Equal("success", (await BackupRunner.RunAsync(full.Id, null, default)).Status);
+
+            // İkinci tam yedek, adına göre logdan önce alınmış görünür (gerçekte sonra alındı).
+            var log = Assert.Single(Files(s.Cloud2, "*_LOG_*.7z"));
+            var logStamp = DateTime.ParseExact(Path.GetFileNameWithoutExtension(log)[^15..], "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            var second = Files(s.Cloud2, "*_FULL_*.7z").OrderBy(f => f, StringComparer.Ordinal).Last();
+            File.Move(second, Path.Combine(Path.GetDirectoryName(second)!, $"{name}_FULL_{logStamp.AddSeconds(-1):yyyyMMdd-HHmmss}.7z"));
+
+            var points = await RestoreCatalog.ListAsync(logs, default);
+            var chosen = points.Single(p => p.Item.EndsWith("_LOG", StringComparison.OrdinalIgnoreCase));
+            var e = await Assert.ThrowsAsync<InvalidOperationException>(() => RestoreEngine.RestoreDatabaseAsync(chosen, points, copy, _ => { }, null, default));
+            Assert.Contains("tam yedekten öncesine ait", e.Message);
+            Assert.Equal(0, await Sql($"SELECT COUNT(*) FROM sys.databases WHERE name = '{copy}'"));
+        }
+        finally
+        {
+            await Drop(copy);
+            await Drop(name);
+        }
     }
 
     [Fact]
