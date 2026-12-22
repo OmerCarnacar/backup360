@@ -1,3 +1,15 @@
+## 2026.12.22.1028
+
+### Eklendi
+- İş penceresinin Günlük sekmesine ve Canlı Günlük sayfasına "Günlüğü kopyala" düğmesi eklendi. İş sürerken günlükte seçilen satırlar artık üç saniyede bir silinmiyor, Ctrl+C ile de alınabiliyor
+
+### Değişti
+- Yerel diske ve ağ klasörüne gönderilen büyük arşivin parmak izi kopyalanırken hesaplanır; önceden dosya bunun için bir kez daha baştan sona okunuyordu. Hedefteki kopya yine geri okunup karşılaştırılır
+- Hızlı yedek denetimi, disk ve ağ klasörü hedeflerinde yalnızca her öğenin en yeni yedeğini (fark yedeğiyse dayandığı tam yedeği de) ve daha önce bozuk bulunanları baştan sona okur, eskilerin boyutuna bakar. Önceden her hafta bütün yedekler okunuyordu. Tam kontrol yine hepsini okur
+- Pano sunucuyu daha az yorar: görev saatleri için 30 saniyede bir PowerShell başlatılmaz (en çok 5 dakikada bir), veritabanı raporu dakikada bir yerine 5 dakikada bir okunur, pencere küçültülmüşken hiçbir şey okunmaz. Always On durumu yine dakikada bir yenilenir
+- tar.zst en yüksek seviyenin altında en çok 4 çekirdekle sıkıştırılır; aynı boyutta yaklaşık iki kat hızlıdır. Çekirdek sınırı ve düşük etki modu geçerlidir
+- İşlerin yedek kayıtları için veritabanına dizin eklendi; çok yedeği olan kurulumlarda disk tahmini daha hızlı okunur
+
 ## 2026.12.22.1002
 
 ### Değişti
