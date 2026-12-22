@@ -1,3 +1,9 @@
+## 2026.12.22.1053
+
+### Düzeltildi
+- Always On: az kullanılan veritabanında, ölçüm anında yolda olan birkaç KB günlük yüzünden "replika 15 dakika geride" uyarısı çıkıyor ve yedek işi her gece uyarılı bitebiliyordu. Gecikme artık birkaç saniye arayla yeniden ölçülür, yalnızca her ölçümde sürüyorsa bildirilir. Veri akışı durmuş replika yine beklenmeden bildirilir
+- Always On gecikme uyarısının metni, yedek başka replikadan alınmışken de yedeğin eski olduğunu düşündürüyordu; düzeltildi
+
 ## 2026.12.22.1041
 
 ### Eklendi
