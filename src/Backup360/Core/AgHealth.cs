@@ -5,8 +5,9 @@ namespace Backup360.Core;
 
 public sealed record AgGroupState(string Group, string Primary, string Health);
 public sealed record AgReplicaState(string Group, string Replica, string Role, string Connected, string Health, string Mode, string Failover);
+/// <param name="CaughtUp">Gecikme yeniden ölçülünce kaybolmuş: o an yolda olan günlüktü, replika geride değil.</param>
 public sealed record AgDatabaseState(string Group, string Replica, string Database, string SyncState, string Health,
-    long SendQueueKb, long RedoQueueKb, DateTime? LastCommit, bool Suspended, string? SuspendReason);
+    long SendQueueKb, long RedoQueueKb, DateTime? LastCommit, bool Suspended, string? SuspendReason, bool CaughtUp = false);
 
 /// <summary>Sunucudaki Always On grupları, replikaları ve veritabanı replikalarının anlık durumu.</summary>
 public sealed record AgSnapshot(string Server, List<AgGroupState> Groups, List<AgReplicaState> Replicas, List<AgDatabaseState> Databases);
@@ -48,8 +49,43 @@ public static class AgHealth
         ORDER BY ag.name, 3, ar.replica_server_name;
         """;
 
-    /// <summary>Always On kapalıysa ya da sunucuda grup yoksa null.</summary>
-    public static async Task<AgSnapshot?> ReadAsync(Job j, CancellationToken ct)
+    /// <summary>Gecikme görülünce kaç kez ve ne arayla yeniden ölçüleceği.</summary>
+    private const int Rereads = 3;
+    private static readonly TimeSpan RereadPause = TimeSpan.FromSeconds(3);
+
+    /// <summary>Always On kapalıysa ya da sunucuda grup yoksa null. Gecikme görünüyorsa birkaç saniye arayla yeniden ölçülür.</summary>
+    public static Task<AgSnapshot?> ReadAsync(Job j, CancellationToken ct) => ConfirmAsync(() => ReadOnceAsync(j, ct), RereadPause, ct);
+
+    /// <summary>
+    /// Gecikmeyi yalnızca her ölçümde sürüyorsa gerçek sayar. Az kullanılan veritabanında son işlem dakikalar öncesine
+    /// aittir; tam ölçüm anında birkaç KB günlük yoldaysa replika "15 dakika geride" görünüyor, her gece yanlış uyarı
+    /// çıkıyordu. Askıya alınmış ya da eşitlenmeyen replika için beklenmez: orada gecikme gerçektir.
+    /// </summary>
+    public static async Task<AgSnapshot?> ConfirmAsync(Func<Task<AgSnapshot?>> read, TimeSpan pause, CancellationToken ct)
+    {
+        if (await read() is not { } last) return null;
+        var caught = new HashSet<(string, string, string)>();
+        static (string, string, string) Key(AgDatabaseState d) => (d.Group, d.Replica, d.Database);
+        bool Doubtful(AgSnapshot s, AgDatabaseState d) => Moving(d) && !caught.Contains(Key(d)) && Lag(s, d) > LagWarn;
+        for (var i = 0; i < Rereads; i++)
+        {
+            var behind = last.Databases.Where(d => Doubtful(last, d)).Select(Key).ToHashSet();
+            if (behind.Count == 0) break;
+            await Task.Delay(pause, ct);
+            AgSnapshot? again;
+            try { again = await read(); }
+            catch (SqlException) when (!ct.IsCancellationRequested) { break; }   // ilk ölçüm geçerli kalır
+            if (again == null) break;
+            foreach (var d in again.Databases.Where(d => behind.Contains(Key(d)) && Moving(d) && Lag(again, d) <= LagWarn)) caught.Add(Key(d));
+            // Yeni ölçümde ilk kez geride görünen de doğrulanmadan bildirilmez: döngü onun için sürer.
+            last = again;
+        }
+        return last with { Databases = last.Databases.Select(d => caught.Contains(Key(d)) && Moving(d) ? d with { CaughtUp = true } : d).ToList() };
+    }
+
+    private static bool Moving(AgDatabaseState d) => !d.Suspended && d.SyncState is "SYNCHRONIZED" or "SYNCHRONIZING";
+
+    private static async Task<AgSnapshot?> ReadOnceAsync(Job j, CancellationToken ct)
     {
         await using var c = await MsSql.OpenAsync(j, ct);
         await using (var probe = new SqlCommand("SELECT ISNULL(CAST(SERVERPROPERTY('IsHadrEnabled') AS int), 0)", c))
@@ -122,7 +158,7 @@ public static class AgHealth
                 Add(Problems.Warning, d.Group, subject, $"Uygulanmayı bekleyen günlük {Mb(d.RedoQueueKb)}: yük devretme ve bu replikadan alınan yedek gecikir.");
 
             if (!isPrimary && Lag(s, d) is { } lag && lag > LagWarn)
-                Add(Problems.Warning, d.Group, subject, $"Replika birincilin {Minutes(lag)} gerisinde: bu replikadan alınan yedek o kadar eski veriyi içerir.");
+                Add(Problems.Warning, d.Group, subject, $"Replika birincilin {Minutes(lag)} gerisinde: bu replikadan yedek alınırsa o kadar eski veri içerir.");
         }
         return issues;
     }
@@ -138,7 +174,7 @@ public static class AgHealth
         var primary = s.Replicas.FirstOrDefault(r => r.Group == d.Group && r.Role == "PRIMARY")?.Replica;
         if (primary == null || primary == d.Replica || d.LastCommit is not { } mine) return null;
         // Askıya alınmış ya da eşitlenmeyen replikada kuyruk ölçülmez (sıfır görünür); orada gecikme gerçektir.
-        if (!d.Suspended && d.SyncState is "SYNCHRONIZED" or "SYNCHRONIZING" && d.SendQueueKb <= 0 && d.RedoQueueKb <= 0) return TimeSpan.Zero;
+        if (Moving(d) && (d.CaughtUp || (d.SendQueueKb <= 0 && d.RedoQueueKb <= 0))) return TimeSpan.Zero;
         var theirs = s.Databases.FirstOrDefault(p => p.Group == d.Group && p.Database == d.Database && p.Replica == primary)?.LastCommit;
         return theirs is { } t ? (t > mine ? t - mine : TimeSpan.Zero) : null;
     }

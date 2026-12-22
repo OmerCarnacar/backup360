@@ -333,6 +333,38 @@ public class ProtectionTests
     }
 
     [Fact]
+    public async Task Lag_is_reported_only_when_it_lasts()
+    {
+        var t = new DateTime(2026, 12, 22, 1, 0, 0);
+        AgSnapshot Read(long idleRedo, long stockRedo, bool suspended = false) => Ag("HEALTHY",
+            new() { Replica("SQL1", "PRIMARY"), Replica("SQL2", "SECONDARY", mode: "ASYNCHRONOUS_COMMIT", failover: "MANUAL") },
+            new()
+            {
+                Database("SQL1", "Arsiv", "SYNCHRONIZED", t), Database("SQL2", "Arsiv", "SYNCHRONIZING", t.AddMinutes(-15), redo: idleRedo),
+                Database("SQL1", "Stok", "SYNCHRONIZED", t), Database("SQL2", "Stok", suspended ? "NOT SYNCHRONIZING" : "SYNCHRONIZING", t.AddMinutes(-15), redo: stockRedo, suspended: suspended),
+            });
+        async Task<(List<AgIssue> Issues, int Reads)> Run(params AgSnapshot[] reads)
+        {
+            var n = 0;
+            var ag = await AgHealth.ConfirmAsync(() => Task.FromResult<AgSnapshot?>(reads[Math.Min(n++, reads.Length - 1)]), TimeSpan.Zero, default);
+            return (AgHealth.Evaluate(ag!), n);
+        }
+
+        // O an yolda olan birkaç KB günlük: ikinci ölçümde bitmiştir, uyarı çıkmaz.
+        Assert.Equal((0, 2), (await Run(Read(4, 0), Read(0, 0))) is var a ? (a.Issues.Count, a.Reads) : default);
+        // İlk ölçümde biri, ikincide öbürü: ikisi de geride değildir.
+        Assert.Empty((await Run(Read(4, 0), Read(0, 4), Read(4, 0))).Issues);
+        // Sürekli geride kalan bildirilir, yanındaki bildirilmez.
+        var issue = Assert.Single((await Run(Read(4, 512), Read(0, 512))).Issues);
+        Assert.Equal("Stok @ SQL2", issue.Subject);
+        Assert.Contains("15 dakika gerisinde", issue.Message);
+        // Veri akışı durmuş replika beklenmeden bildirilir.
+        var stopped = await Run(Read(0, 0, suspended: true));
+        Assert.Equal(1, stopped.Reads);
+        Assert.Contains(stopped.Issues, i => i.Level == Problems.Error && i.Message.Contains("askıya alınmış"));
+    }
+
+    [Fact]
     public void Idle_database_on_async_replica_is_not_reported_as_behind()
     {
         // Az kullanılan veritabanı: birincildeki son işlem zamanı log yedeğiyle ilerler, replikada eksik günlük yoktur.
