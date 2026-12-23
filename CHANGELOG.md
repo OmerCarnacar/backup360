@@ -1,3 +1,9 @@
+## 2026.12.23.1549
+
+### Eklendi
+- "Şimdi çalıştır" artık yalnızca değişenlerin mi yoksa her şeyin tam yedeğinin mi alınacağını sorar. Tam yedekte değişmeyen klasörler de atlanmaz; işin ayarı değişmez ve sonraki fark yedekleri bu yeni tam yedeğe dayanır
+- Bugün zaten yedek almış iş elle yeniden başlatılırken, yeni yedek alınınca bugünkü eskilerin silinip silinmeyeceği sorulur. Önceki günlere, her öğenin en yeni yedeğine ve fark yedeğinin dayandığı tam yedeğe dokunulmaz; yeni yedek alınamazsa hiçbir şey silinmez
+
 ## 2026.12.22.1343
 
 ### Düzeltildi
