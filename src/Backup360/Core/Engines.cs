@@ -507,11 +507,15 @@ public static class TaskPlanner
             return false;
         }
         if (since > due) return false;
-        static DateTime? When(RunRecord r) =>
-            DateTime.TryParse(r.Started, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d : null;
+        static DateTime? When(string? text) =>
+            DateTime.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d : null;
+        // Saat geldiğinde sürmekte olan çalışma (ör. az önce elle başlatılan) o saatin yedeğidir: Windows'un başlattığı ikinci
+        // kopya "zaten çalışıyor" diye çıkar. Önceden yalnızca başlangıca bakılıyor, iş bitince aynı yedek baştan alınıyordu.
+        // Hatayla bittiyse sayılmaz, yedek yeniden denenir.
+        bool Covers(RunRecord r) => When(r.Started) < due && r.Status != "failed" && (r.Status == "running" || When(r.Ended) >= due);
         // O saatten beri başlamış bir çalışma varsa saat kaçmamıştır; yarıda kaldıysa WasInterrupted sürdürür.
         // Yalnızca bu işin çalışmalarına bakılır: ortak listede 15 dakikada bir çalışan bir iş, haftalık işin kaydını birkaç günde dışarı iter.
-        return !Db.RunsOf(kind, refId, 200).Any(r => When(r) >= due.AddMinutes(-1));
+        return !Db.RunsOf(kind, refId, 200).Any(r => When(r.Started) >= due.AddMinutes(-1) || Covers(r));
     }
 
     /// <summary>

@@ -61,7 +61,7 @@ public static class BackupRunner
             {
                 log.Write($"  not: {target} hedefinde bugünkü eski yedekler silinemedi: {e.Message}");
             }
-        log.Write($"İsteğiniz üzerine bugünkü eski yedekler silindi: {deleted}");
+        log.Write(deleted > 0 ? $"İsteğiniz üzerine bugünkü {deleted} eski yedek silindi." : "Bugünkü eski yedeklerin silinmesi istendi; hedefte silinecek eski yedek yoktu.");
     }
 
     /// <param name="full">Fark ve "yalnızca değişenler" ayarına bakmadan her öğenin tam yedeğini alır; işin ayarı değişmez.</param>

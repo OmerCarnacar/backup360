@@ -173,11 +173,11 @@ public class BugFixTests
 
         var run = Db.StartRun("job", job.Id, job.Name);
         Db.FinishRun(run, "success", "", 0);
-        Db.Exec("UPDATE runs SET started='2026-11-13 16:00:02'");
+        Db.Exec("UPDATE runs SET started='2026-11-13 16:00:02',ended='2026-11-13 16:05:00'");
         Db.SetSetting(since, "2026-11-10T09:00:00.0000000");
         Assert.Equal(job.Id, Assert.Single(TaskPlanner.Overdue(monday)).Id);
         // Saati yeni geçmişse Windows'un kendi başlatmasına süre tanınır.
-        Db.Exec("UPDATE runs SET started='2026-11-15 16:00:01'");
+        Db.Exec("UPDATE runs SET started='2026-11-15 16:00:01',ended='2026-11-15 16:05:00'");
         Assert.Empty(TaskPlanner.Overdue(monday));
         Assert.Empty(TaskPlanner.Overdue(new DateTime(2026, 11, 16, 16, 10, 0)));
         Assert.Single(TaskPlanner.Overdue(new DateTime(2026, 11, 16, 16, 30, 0)));
@@ -188,7 +188,7 @@ public class BugFixTests
         Db.SetSetting(TaskPlanner.SinceKey(TaskPlanner.AuditTask), "2026-11-10T09:00:00.0000000");
         Assert.True(TaskPlanner.AuditOverdue(monday));
         Db.FinishRun(Db.StartRun("audit", 0, "Hızlı yedek denetimi"), "success", "", 0);
-        Db.Exec("UPDATE runs SET started='2026-11-15 03:00:04' WHERE kind='audit'");
+        Db.Exec("UPDATE runs SET started='2026-11-15 03:00:04',ended='2026-11-15 03:05:00' WHERE kind='audit'");
         Assert.False(TaskPlanner.AuditOverdue(monday));
     }
 
