@@ -1,3 +1,9 @@
+## 2026.12.23.1730
+
+### Düzeltildi
+- Zamanlama saatinde zaten sürmekte olan yedek (ör. az önce elle başlatılan) artık o saatin yedeği sayılır. Önceden saat kaçırılmış sanılıyor, iş bitince aynı yedek ikinci kez baştan alınıyordu. Süren çalışma hatayla biterse yedek yine yeniden denenir
+- Bugünkü eski yedeklerin silinmesi istendiğinde hedefte silinecek yedek yoksa günlükte bu açıkça yazar
+
 ## 2026.12.23.1549
 
 ### Eklendi
