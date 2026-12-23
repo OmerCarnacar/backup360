@@ -222,6 +222,19 @@ public class ScreenTests
                     Report(new("Portal", gb, gb / 4, 55, null), 55, "NOTHING", true, Facts("Portal", "SIMPLE", now.AddHours(-7), null, now.AddDays(-2)), Data("Portal", gb), Log("Portal", gb / 4)),
                 };
                 DbReport? opened = null;
+                // Elle başlatma sorusu: ilk seçim önceki davranış; sorulmayan seçenek görünmez.
+                var daily = new Job { Name = "Projeler", Mode = "dated", Differential = true };
+                var ran = new RunRecord(1, "job", 1, "Projeler", "2026-12-23 15:31:02", null, "success", "", 1203807918);
+                var (ask, answer) = Ui.RunQuestion(daily, ran);
+                Assert.Equal((false, false), answer());
+                Shot(new WUI.FluentWindow { Width = 540, Height = 360, Content = new Border { Padding = new Thickness(24), Child = ask } }, "baslatma-sorusu.png", () =>
+                {
+                    Tree(ask).OfType<RadioButton>().Last().IsChecked = true;
+                    Tree(ask).OfType<CheckBox>().Single().IsChecked = true;
+                }, 600);
+                Assert.Equal((true, true), answer());
+                Assert.Empty(((StackPanel)Ui.RunQuestion(new Job { Name = "Arsiv" }, ran).Content).Children.OfType<RadioButton>());
+                Assert.Empty(((StackPanel)Ui.RunQuestion(daily, null).Content).Children.OfType<CheckBox>());
                 var view = new WUI.FluentWindow { Width = 1040, Height = 760, Content = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Build(sample, animate: false, r => opened = r, () => { }) } };
                 Shot(view, "veritabani-boyut.png", null, 900);
                 var commandScroll = new ScrollViewer { Padding = new Thickness(24), Content = DbSizeView.Build(sample, animate: false, r => opened = r, () => { }) };

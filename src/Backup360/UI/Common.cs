@@ -439,6 +439,42 @@ public static class Ui
     /// <summary>İki seçenekli soru; ilk seçenek seçilirse true.</summary>
     public static async Task<bool> Choose(string title, string text, string yes, string no) => await Box(title, text, yes, no) == WUI.MessageBoxResult.Primary;
 
+    /// <summary>
+    /// Elle başlatmadan önce sorar: fark mı tam mı, bugün yedek alındıysa eskileri silinsin mi. Sorulacak bir şey yoksa
+    /// pencere açılmaz, iş hemen başlar. Vazgeçilirse null.
+    /// </summary>
+    public static async Task<(bool Full, bool ReplaceToday)?> AskRun(Job job)
+    {
+        var today = BackupRunner.TodaysBackup(job, DateTime.Now);
+        if (today == null && !BackupRunner.CanForceFull(job)) return (false, false);
+        var (content, answer) = RunQuestion(job, today);
+        var box = new WUI.MessageBox { Title = job.Name, Content = content, PrimaryButtonText = "Başlat", CloseButtonText = "Vazgeç", PrimaryButtonAppearance = WUI.ControlAppearance.Primary };
+        return await box.ShowDialogAsync() == WUI.MessageBoxResult.Primary ? answer() : null;
+    }
+
+    /// <summary>Başlatma sorusunun içeriği ve seçilen yanıt. İlk seçim önceki davranıştır: işin kendi ayarı, silme yok.</summary>
+    public static (FrameworkElement Content, Func<(bool Full, bool ReplaceToday)> Answer) RunQuestion(Job job, RunRecord? today)
+    {
+        var panel = new StackPanel { MaxWidth = 460 };
+        TextBlock Note(string text, double left = 28) => new() { Text = text, TextWrapping = TextWrapping.Wrap, Opacity = 0.75, FontSize = 12, Margin = new Thickness(left, 0, 0, 10) };
+        RadioButton? full = null;
+        if (BackupRunner.CanForceFull(job))
+        {
+            panel.Children.Add(new RadioButton { Content = "Yalnızca değişenler", IsChecked = true });
+            panel.Children.Add(Note(Differential.Applies(job) ? "Değişmeyen klasörler atlanır, değişenlerin fark yedeği alınır. Hızlıdır, az yer tutar." : "Değişmeyen klasörler atlanır. Hızlıdır, az yer tutar."));
+            panel.Children.Add(full = new RadioButton { Content = "Tam yedek" });
+            panel.Children.Add(Note("Seçili bütün klasörler baştan yedeklenir. Uzun sürer, çok yer tutar. İşin ayarı değişmez."));
+        }
+        CheckBox? replace = null;
+        if (today != null)
+        {
+            panel.Children.Add(new TextBlock { Text = $"Bu iş bugün {today.Started[11..16]} çalışmasında {Fmt.Size(today.Bytes)} yedek aldı.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 4) });
+            panel.Children.Add(replace = new CheckBox { Content = "Yeni yedek alınınca bugünkü eskileri sil" });
+            panel.Children.Add(Note("Önceki günler, her klasörün en yeni yedeği ve fark yedeğinin dayandığı tam yedek silinmez. Yeni yedek alınamazsa hiçbir şey silinmez."));
+        }
+        return (panel, () => (full?.IsChecked == true, replace?.IsChecked == true));
+    }
+
     public static async void Guard(Func<Task> action)
     {
         try { await action(); }

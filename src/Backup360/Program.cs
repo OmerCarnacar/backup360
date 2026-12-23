@@ -30,8 +30,10 @@ public static class Launcher
     public static string EventName(string kind, long id) => $@"Local\Backup360-cancel-{kind}-{id}";
 
     /// <summary>İşler her zaman ayrı süreçte çalışır: pencere kapansa da iş sürer, pano canlı durumu izler.</summary>
-    public static void Start(string kind, long id) =>
-        Process.Start(ByUser(new ProcessStartInfo(AppPaths.ExePath, kind == "job" ? $"--run-job {id}" : $"--run-rule {id}") { UseShellExecute = false, CreateNoWindow = true }));
+    public static void Start(string kind, long id, bool full = false, bool replaceToday = false) =>
+        Process.Start(ByUser(new ProcessStartInfo(AppPaths.ExePath, (kind == "job" ? $"--run-job {id}" : $"--run-rule {id}") + (full ? " " + FullArg : "") + (replaceToday ? " " + ReplaceArg : "")) { UseShellExecute = false, CreateNoWindow = true }));
+
+    public const string FullArg = "--full", ReplaceArg = "--replace-today";
 
     public static void StartAudit(bool deep) =>
         Process.Start(ByUser(new ProcessStartInfo(AppPaths.ExePath, deep ? "--run-audit deep" : "--run-audit quick") { UseShellExecute = false, CreateNoWindow = true }));
@@ -91,9 +93,9 @@ internal static class Program
         Db.Init();
         // Penceresiz çalışmaların tamamı (yedek, taşıma, denetim, koruma) çekirdek sınırına uyar; arayüz süreci sınırlanmaz.
         if (args.Length > 0 && args[0].StartsWith("--run-", StringComparison.Ordinal)) CpuLimit.ApplyToThisProcess();
-        if (args.Length == 2 && long.TryParse(args[1], out var id))
+        if (args.Length >= 2 && long.TryParse(args[1], out var id))
         {
-            if (args[0] == "--run-job") return Headless("job", id);
+            if (args[0] == "--run-job") return Headless("job", id, args.Contains(Launcher.FullArg), args.Contains(Launcher.ReplaceArg));
             if (args[0] == "--run-rule") return Headless("rule", id);
         }
         if (args.Length == 2 && args[0] == "--run-group") return RunGroup(args[1]);
@@ -368,7 +370,7 @@ internal static class Program
         Process.Start(psi);
     }
 
-    private static int Headless(string kind, long id)
+    private static int Headless(string kind, long id, bool full = false, bool replaceToday = false)
     {
         using var awake = KeepAwake.Begin();
         using var cts = new CancellationTokenSource();
@@ -384,7 +386,7 @@ internal static class Program
         {
             if (kind == "job")
             {
-                var outcome = BackupRunner.RunAsync(id, null, cts.Token).GetAwaiter().GetResult();
+                var outcome = BackupRunner.RunAsync(id, null, cts.Token, full, replaceToday).GetAwaiter().GetResult();
                 if (outcome.Status == "corrupt") Alert(Db.GetJob(id)?.Name ?? id.ToString(), outcome.Detail);
                 if (outcome.Status == "ransomware") Alert(Db.GetJob(id)?.Name ?? id.ToString(), outcome.Detail, "ransom");
                 return outcome.Status is "success" or "warning" or "skipped" or "deferred" ? 0 : 1;

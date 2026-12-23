@@ -731,7 +731,7 @@ public static class Cloud
     /// Her öğe ve format için son N yedeği bırakır. Yalnızca Backup360'ın ad kalıbına uyan dosyalar
     /// silinir; "yalnızca değişenler" açıkken değişmeyen klasörün tek yedeği de böylece korunur.
     /// </summary>
-    public static Task<int> ApplyRetentionAsync(string target, string folder, string extension, int keep, int keepDays, Action<string>? log, CancellationToken ct, bool onePerDay = false, string? itemSuffix = null)
+    public static Task<int> ApplyRetentionAsync(string target, string folder, string extension, int keep, int keepDays, Action<string>? log, CancellationToken ct, bool onePerDay = false, string? itemSuffix = null, DateTime? onlyDay = null)
     {
         if (keep <= 0 && keepDays <= 0 && !onePerDay) return Task.FromResult(0);
         return UseAsync(target, async r =>
@@ -746,7 +746,7 @@ public static class Cloud
             }
             var sizes = all.Where(i => !i.IsDir).GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Size, StringComparer.OrdinalIgnoreCase);
             var fulls = itemSuffix == LogSuffix ? NewestFulls(sizes.Keys) : null;
-            var old = Expired(sizes.Keys, extension, keep, keepDays, DateTime.Now, onePerDay, itemSuffix, fulls);
+            var old = Expired(sizes.Keys, extension, keep, keepDays, DateTime.Now, onePerDay, itemSuffix, fulls, onlyDay);
             if (fulls != null && Expired(sizes.Keys, extension, keep, keepDays, DateTime.Now, onePerDay, itemSuffix).Count - old.Count is > 0 and var held)
                 log?.Invoke($"  not: süresi geçen {held} log yedeği silinmedi: en yeni tam yedekten sonraki loglar geri dönüş için gerekli. Tam yedek alındıkça silinirler.");
 
@@ -788,9 +788,11 @@ public static class Cloud
     /// </summary>
     /// <param name="fulls">Log yedeklerinde: veritabanı başına en yeni tam yedeğin damgası (<see cref="NewestFulls"/>). Ondan sonraki
     /// loglar süresi geçse de silinmez; silinirse en yeni tam yedekten ileri gidilemez.</param>
+    /// <param name="onlyDay">Doluysa "günde bir yedek" kuralı yalnızca bu güne uygulanır, başka günlere dokunulmaz.</param>
     public static List<string> Expired(IEnumerable<string> paths, string extension, int keep, int keepDays, DateTime now, bool onePerDay = false, string? itemSuffix = null,
-        IReadOnlyDictionary<string, string>? fulls = null)
+        IReadOnlyDictionary<string, string>? fulls = null, DateTime? onlyDay = null)
     {
+        var day = onlyDay?.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
         if (keep <= 0 && keepDays <= 0 && !onePerDay) return new();
         var cutoff = keepDays > 0 ? now.AddDays(-keepDays) : DateTime.MinValue;
         return paths.Select(p => ParseBackup(p, extension, itemSuffix)).OfType<BackupName>()
@@ -801,7 +803,7 @@ public static class Cloud
                 var list = g.OrderByDescending(x => x.Stamp, StringComparer.Ordinal).ToList();
                 // Aynı gün: daha yeni bir yedekle aynı tarihi taşıyan (yyyyMMdd) eski yedek.
                 var drop = new HashSet<int>(Enumerable.Range(1, Math.Max(0, list.Count - 1))
-                    .Where(i => (keep > 0 && i >= keep) || list[i].Time < cutoff || (onePerDay && list[i].Stamp[..8] == list[i - 1].Stamp[..8])));
+                    .Where(i => (keep > 0 && i >= keep) || list[i].Time < cutoff || (onePerDay && list[i].Stamp[..8] == list[i - 1].Stamp[..8] && (day == null || list[i].Stamp[..8] == day))));
                 Differential.ProtectBases(list.Select(x => (x.Stamp, x.Base)).ToList(), drop);
                 if (NeededFrom(g.Key, fulls) is { } from) drop.RemoveWhere(i => string.CompareOrdinal(list[i].Stamp, from) >= 0);
                 return drop.Select(i => list[i].Path);
@@ -929,7 +931,7 @@ public static class Cloud
         WorkFolder.ParseRunFolder(name) ?? DateTime.ParseExact(name, "yyyy-MM-dd", CultureInfo.InvariantCulture);
 
     /// <summary>Sıkıştırılmamış tarih klasörlerine saklama kuralını uygular; yalnızca tarih/öğe yapısına dokunur.</summary>
-    public static Task<int> ApplyFolderRetentionAsync(string target, string folder, int keep, int keepDays, Action<string>? log, CancellationToken ct, int depth = 2, bool onePerDay = false)
+    public static Task<int> ApplyFolderRetentionAsync(string target, string folder, int keep, int keepDays, Action<string>? log, CancellationToken ct, int depth = 2, bool onePerDay = false, DateTime? onlyDay = null)
     {
         if (keep <= 0 && keepDays <= 0 && !onePerDay) return Task.FromResult(0);
         return UseAsync(target, async r =>
@@ -943,7 +945,8 @@ public static class Cloud
                 .SelectMany(g =>
                 {
                     var list = g.OrderByDescending(m => FolderDate(m.Groups["date"].Value)).ToList();
-                    bool SameDay(int i) => onePerDay && FolderDate(list[i].Groups["date"].Value).Date == FolderDate(list[i - 1].Groups["date"].Value).Date;
+                    bool SameDay(int i) => onePerDay && FolderDate(list[i].Groups["date"].Value).Date == FolderDate(list[i - 1].Groups["date"].Value).Date
+                        && (onlyDay == null || FolderDate(list[i].Groups["date"].Value).Date == onlyDay.Value.Date);
                     return list.Where((m, i) => i > 0 && ((keep > 0 && i >= keep) || FolderDate(m.Groups["date"].Value).Date < cutoff || SameDay(i)));
                 })
                 .Select(m => m.Value)

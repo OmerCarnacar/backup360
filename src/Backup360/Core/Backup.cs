@@ -27,9 +27,49 @@ public static class BackupRunner
     public static (int Workers, int Queue) Parallelism(Job job) =>
         job.Targets.Any(t => Cloud.LocalRoot(t) == null) ? (4, 1) : (2, 3);
 
-    public static async Task<Outcome> RunAsync(long jobId, Action<string>? ui, CancellationToken ct)
+    /// <summary>Elle başlatırken "tam yedek" seçimi bu işte anlamlı mı: iş değişmeyeni atlıyor ya da fark yedeği alıyorsa.</summary>
+    public static bool CanForceFull(Job job) => Differential.Applies(job) || (job.Mode == "dated" && job.OnlyChanged);
+
+    /// <summary>
+    /// İş bugün zaten yedek aldıysa o çalışma: elle yeniden başlatılırken bugünkü eski yedeklerin silinip silinmeyeceği sorulur.
+    /// Eşitleme ve kopyalamada eski yedek yoktur; SQL fark ve log yedekleri geri yükleme zinciridir; "günde bir yedek" açıksa
+    /// zaten kendiliğinden silinir. Bu işlerde null döner.
+    /// </summary>
+    public static RunRecord? TodaysBackup(Job job, DateTime now)
+    {
+        if (job.OnePerDay || !(job.Mode is "archive" or "dated" || (job.Mode == "database" && job.DbType == "full"))) return null;
+        var today = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        return Db.RunsOf("job", job.Id).FirstOrDefault(r => r.Bytes > 0 && r.Status is "success" or "warning" && r.Started.StartsWith(today, StringComparison.Ordinal));
+    }
+
+    /// <summary>Verilen günün, daha yenisi alınmış yedeklerini siler. Öğenin en yeni yedeği ve fark yedeğinin dayandığı tam yedek kalır.</summary>
+    private static async Task ReplaceDayAsync(Job job, DateTime day, RunLog log, CancellationToken ct)
+    {
+        var folder = Cloud.JobFolder(job);
+        var deleted = 0;
+        foreach (var target in job.Targets)
+            try
+            {
+                if (job.Mode == "dated" && job.DatedOutput == "folder")
+                    deleted += await Cloud.ApplyFolderRetentionAsync(target, folder, 0, 0, log.Write, ct, job.Sources.Count > 1 ? 3 : 2, true, day);
+                else
+                    foreach (var extension in Formats.RetentionKeys(job))
+                        deleted += await Cloud.ApplyRetentionAsync(target, folder, extension, 0, 0, log.Write, ct, true, RetentionSuffix(job), day);
+            }
+            // Yeni yedek alınmıştır; eskilerin silinememesi onu başarısız göstermez.
+            catch (Exception e) when (e is not (OperationCanceledException or OutOfMemoryException))
+            {
+                log.Write($"  not: {target} hedefinde bugünkü eski yedekler silinemedi: {e.Message}");
+            }
+        log.Write($"İsteğiniz üzerine bugünkü eski yedekler silindi: {deleted}");
+    }
+
+    /// <param name="full">Fark ve "yalnızca değişenler" ayarına bakmadan her öğenin tam yedeğini alır; işin ayarı değişmez.</param>
+    /// <param name="replaceToday">Yeni yedek alındıktan sonra bugünkü eski yedekleri siler.</param>
+    public static async Task<Outcome> RunAsync(long jobId, Action<string>? ui, CancellationToken ct, bool full = false, bool replaceToday = false)
     {
         var job = Db.GetJob(jobId) ?? throw new InvalidOperationException($"İş bulunamadı: {jobId}");
+        if (full && CanForceFull(job)) (job.FullNow, job.OnlyChanged) = (true, false);
         using var gate = RunGate.TryEnter($"job-{jobId}");
         if (gate == null)
         {
@@ -51,6 +91,7 @@ public static class BackupRunner
         Db.CloseOrphanRuns("job", job.Id);
         if (CpuLimit.Cores is > 0 and var cores)
             log.Write($"  Çekirdek sınırı: bütün yedek işleri birlikte en çok {cores} / {CpuLimit.MachineCores} çekirdek kullanır{(CpuLimit.SqlServerHere ? ", en düşük öncelikle" : "")}.");
+        if (job.FullNow) log.Write("  Tam yedek istendi: değişmeyen öğeler atlanmaz, fark yedeği alınmaz.");
         var runId = Db.StartRun("job", job.Id, job.Name);
         log.AttachRun(runId);
         string? work = null;
@@ -75,6 +116,7 @@ public static class BackupRunner
                 "sync" => await SyncAsync(job, log, ct),
                 _ => await ArchiveAsync(job, space, log, ct),
             };
+            if (replaceToday && (outcome.Status is "success" or "warning")) await ReplaceDayAsync(job, started, log, ct);
             return outcome;
         }
         catch (SessionEndingException)

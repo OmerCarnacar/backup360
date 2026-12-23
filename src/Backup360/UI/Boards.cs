@@ -35,7 +35,7 @@ public abstract class BoardPage : Page
     }
 
     /// <summary>İşi başlatır ve kullanıcıya hemen geri bildirim verir.</summary>
-    protected void StartRun(string kind, long id, string name)
+    protected void StartRun(string kind, long id, string name, bool full = false, bool replaceToday = false)
     {
         var vm = LiveFor(kind, id);
         if (vm.IsActive)
@@ -44,7 +44,7 @@ public abstract class BoardPage : Page
             return;
         }
         vm.Begin();
-        Ui.Guard(() => { Launcher.Start(kind, id); return Task.CompletedTask; });
+        Ui.Guard(() => { Launcher.Start(kind, id, full, replaceToday); return Task.CompletedTask; });
         Board.Notify($"{name} başlatıldı. İlerleme kartın üzerinde görünüyor.", WUI.InfoBarSeverity.Informational);
     }
 
@@ -176,7 +176,7 @@ public abstract class JobsPageBase : BoardPage
             chips.AddRange(j.Targets.Take(2).Select(t => Cloud.IsLocalPath(t) ? "Yerel klasör" : t));
             var actions = new[]
             {
-                new CardAction("Şimdi çalıştır", WUI.SymbolRegular.Play24, new RelayCommand(() => Ui.Guard(async () => { if (await Ui.ConfirmWorkHours(j)) StartRun("job", j.Id, j.Name); }))),
+                new CardAction("Şimdi çalıştır", WUI.SymbolRegular.Play24, new RelayCommand(() => Ui.Guard(() => RunAsync(j)))),
                 new CardAction("Düzenle", WUI.SymbolRegular.Edit24, new RelayCommand(() => Ui.Guard(() => EditAsync(j)))),
                 j.Mode == "sync"
                     ? new CardAction("Farkları göster", WUI.SymbolRegular.BranchCompare24, new RelayCommand(() => new DiffWindow(j) { Owner = OwnerWindow }.ShowDialog()))
@@ -190,6 +190,14 @@ public abstract class JobsPageBase : BoardPage
             g => new CardAction("Grubu çalıştır", WUI.SymbolRegular.PlayCircle24, new RelayCommand(() => Ui.Guard(() => RunGroupAsync(g)))));
         if (_pendingGroup is { } group) { _pendingGroup = null; Board.ScrollTo(group); }
         return Task.CompletedTask;
+    }
+
+    private async Task RunAsync(Job job)
+    {
+        if (!await Ui.ConfirmWorkHours(job)) return;
+        // Zaten çalışıyorsa soru sorulmaz; StartRun bunu bildirir.
+        var answer = LiveFor("job", job.Id).IsActive ? (false, false) : await Ui.AskRun(job);
+        if (answer is var (full, replace)) StartRun("job", job.Id, job.Name, full, replace);
     }
 
     private async Task RunGroupAsync(string group)

@@ -138,6 +138,7 @@ public static class Differential
     /// <summary>Saklanan tam yedeğe fark eklenebilir mi? Değilse nedeni döner ve tam yedek alınır.</summary>
     public static string? WhyNotUsable(Job job, string baseFolder, string item, Snapshot snapshot, DateTime today)
     {
+        if (job.FullNow) return "elle istendi";
         if ((today.Date - snapshot.Created.Date).TotalDays >= Math.Max(1, job.FullEveryDays))
             return $"son tam yedek {snapshot.Created:dd.MM.yyyy} tarihli, yenisi zamanı geldi";
         if (job.Formats.Any(f => !snapshot.Formats.Contains(f, StringComparer.OrdinalIgnoreCase)))

@@ -94,6 +94,8 @@ public sealed class Job
     /// sıkıştıramadığı yedekte (Express) uygulanmaz, seçili biçim kullanılır. Kapalı: her yedek arşivlenir (önceki davranış).
     /// </summary>
     public bool RawSql { get; set; }
+    /// <summary>Yalnızca bu çalışma için (kaydedilmez): fark ve "yalnızca değişenler" uygulanmaz, her öğenin tam yedeği alınır.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public bool FullNow { get; set; }
 }
 
 public sealed class MoveRule
