@@ -1,3 +1,15 @@
+## 2026.12.24.0915
+
+### Eklendi
+- Görev Planları sayfası: işler görsel olarak kutular halinde dizilir ve oklarla birbirine bağlanır; biri bitince sıradaki kendiliğinden başlar
+- Oklara koşul verilebilir: başarılıysa, hata olursa ya da her durumda. Plan çalışırken her kutu kendi durumunu canlı gösterir
+- SQL Server bakım adımları: bütünlük denetimi (CHECKDB), dizinleri düzenleme, dizinleri yeniden oluşturma, istatistikleri güncelleme ve T-SQL komutu. Bağlantı bilgisi var olan SQL Server işinden alınır
+- Hazır "SQL bakım planı": denetim, dizin bakımı ve istatistikler bağlı olarak gelir; tabloları kilitlemez
+- Planların kendi zamanlaması vardır; saati kaçan plan bilgisayar açılınca çalıştırılır. Yarıda kalan plan kendiliğinden yinelenmez
+
+### Değişti
+- Bir görev planında kullanılan iş silinirken uyarı verilir
+
 ## 2026.12.23.1730
 
 ### Düzeltildi
