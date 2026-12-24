@@ -31,7 +31,7 @@ public static class Launcher
 
     /// <summary>İşler her zaman ayrı süreçte çalışır: pencere kapansa da iş sürer, pano canlı durumu izler.</summary>
     public static void Start(string kind, long id, bool full = false, bool replaceToday = false) =>
-        Process.Start(ByUser(new ProcessStartInfo(AppPaths.ExePath, (kind == "job" ? $"--run-job {id}" : $"--run-rule {id}") + (full ? " " + FullArg : "") + (replaceToday ? " " + ReplaceArg : "")) { UseShellExecute = false, CreateNoWindow = true }));
+        Process.Start(ByUser(new ProcessStartInfo(AppPaths.ExePath, $"--run-{kind} {id}" + (full ? " " + FullArg : "") + (replaceToday ? " " + ReplaceArg : "")) { UseShellExecute = false, CreateNoWindow = true }));
 
     public const string FullArg = "--full", ReplaceArg = "--replace-today";
 
@@ -97,6 +97,7 @@ internal static class Program
         {
             if (args[0] == "--run-job") return Headless("job", id, args.Contains(Launcher.FullArg), args.Contains(Launcher.ReplaceArg));
             if (args[0] == "--run-rule") return Headless("rule", id);
+            if (args[0] == "--run-plan") return Headless("plan", id);
         }
         if (args.Length == 2 && args[0] == "--run-group") return RunGroup(args[1]);
         if (args.Length == 2 && args[0] == "--run-audit") return RunAudit(args[1] == "deep");
@@ -205,6 +206,13 @@ internal static class Program
                 psi.ArgumentList.Add("--run-job");
                 psi.ArgumentList.Add(job.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 psi.Environment[RunLog.TriggerVariable] = postponed.Contains(job.Id) ? "ertelenen" : retried.Contains(job.Id) ? "yeniden" : "telafi";
+                Process.Start(psi)?.Dispose();
+            }
+            foreach (var plan in TaskPlanner.OverduePlans(now))
+            {
+                using (var log = new RunLog("Zamanlama", null)) log.Write($"Kaçırılan görev planı başlatılıyor: {plan.Name}");
+                var psi = new ProcessStartInfo(AppPaths.ExePath, $"--run-plan {plan.Id}") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = AppPaths.BaseDir };
+                psi.Environment[RunLog.TriggerVariable] = "telafi";
                 Process.Start(psi)?.Dispose();
             }
             if (WorkHours.EndOf(WorkHours.Load(), now) == null && TaskPlanner.AuditOverdue(DateTime.Now))
@@ -391,6 +399,7 @@ internal static class Program
                 if (outcome.Status == "ransomware") Alert(Db.GetJob(id)?.Name ?? id.ToString(), outcome.Detail, "ransom");
                 return outcome.Status is "success" or "warning" or "skipped" or "deferred" ? 0 : 1;
             }
+            if (kind == "plan") return PlanRunner.RunAsync(id, null, cts.Token).GetAwaiter().GetResult().Status is "success" or "warning" or "skipped" ? 0 : 1;
             return MoveEngine.RunAsync(id, null, cts.Token).GetAwaiter().GetResult().Failed == 0 ? 0 : 1;
         }
         catch (Exception e)

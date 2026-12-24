@@ -252,6 +252,7 @@ public static class TaskPlanner
 {
     public static string JobTask(long id) => $"Backup360-Yedek-{id}";
     public static string RuleTask(long id) => $"Backup360-Tasima-{id}";
+    public static string PlanTask(long id) => $"Backup360-Plan-{id}";
 
     private static string Quote(string s) => "'" + s.Replace("'", "''") + "'";
 
@@ -561,6 +562,12 @@ public static class TaskPlanner
 
     /// <summary>Saati kaçmış ya da yarıda kalmış yedek denetimi (haftalık denetim çoğu zaman gece saatine kuruludur).</summary>
     public static bool AuditOverdue(DateTime now) => Missed(AuditTask, AuditSchedule(), "audit", 0, now) || WasInterrupted("audit", 0, now);
+    public static Task ApplyAsync(Plan p) => ApplyAsync(PlanTask(p.Id), $"--run-plan {p.Id}", p.Schedule);
+
+    /// <summary>Saati kaçmış görev planları. Yarıda kalan plan kendiliğinden sürdürülmez: biten adımlar (ör. T-SQL) ikinci kez çalışmasın.</summary>
+    public static List<Plan> OverduePlans(DateTime now) =>
+        Db.Plans().Where(p => Missed(PlanTask(p.Id), p.Schedule, "plan", p.Id, now)).ToList();
+
     public static Task ApplyAsync(MoveRule r) => ApplyAsync(RuleTask(r.Id), $"--run-rule {r.Id}", r.Schedule);
 
     /// <summary>Uygulama klasörü taşındıysa görevleri yeni exe yoluna göre yeniden kaydeder.</summary>
@@ -578,6 +585,7 @@ public static class TaskPlanner
     {
         foreach (var j in Db.Jobs()) await ApplyAsync(j);
         foreach (var r in Db.Rules()) await ApplyAsync(r);
+        foreach (var p in Db.Plans()) await ApplyAsync(p);
         if (Db.GetSetting("audit_schedule") != null) await ApplyAuditAsync();
     }
 }

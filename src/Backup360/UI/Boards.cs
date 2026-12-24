@@ -87,6 +87,8 @@ public abstract class BoardPage : Page
     }
 
     protected abstract Task ReloadAsync();
+    /// <summary>Silinecek iş bir görev planındaysa uyarı; o planın adımı sonraki çalışmada hata verir.</summary>
+    protected static string InPlans(string kind, long id) => Plans.Using(kind, id) is { Count: > 0 } names ? $"\n\nDikkat: şu görev planlarında kullanılıyor: {string.Join(", ", names)}. Silerseniz o adım hata verir." : "";
     protected Window OwnerWindow => Ui.Owner(this);
     protected static string LastTime(RunRecord? last) => last == null ? "" : $"  ·  {last.Started[8..10]}.{last.Started[5..7]} {last.Started[11..16]}";
 
@@ -225,7 +227,7 @@ public abstract class JobsPageBase : BoardPage
 
     private async Task DeleteAsync(Job job)
     {
-        if (!await Ui.Confirm($"\"{job.Name}\" ve zamanlaması silinsin mi? Hedefteki yedekler silinmez.")) return;
+        if (!await Ui.Confirm($"\"{job.Name}\" ve zamanlaması silinsin mi? Hedefteki yedekler silinmez." + InPlans("job", job.Id))) return;
         await TaskPlanner.RemoveAsync(TaskPlanner.JobTask(job.Id));
         Db.DeleteJob(job.Id);
         await ReloadAsync();
@@ -277,7 +279,7 @@ public sealed class RulesPage : BoardPage
 
     private async Task DeleteAsync(MoveRule rule)
     {
-        if (!await Ui.Confirm($"\"{rule.Name}\" ve zamanlaması silinsin mi? Taşınmış dosyalara dokunulmaz.")) return;
+        if (!await Ui.Confirm($"\"{rule.Name}\" ve zamanlaması silinsin mi? Taşınmış dosyalara dokunulmaz." + InPlans("rule", rule.Id))) return;
         await TaskPlanner.RemoveAsync(TaskPlanner.RuleTask(rule.Id));
         Db.DeleteRule(rule.Id);
         await ReloadAsync();

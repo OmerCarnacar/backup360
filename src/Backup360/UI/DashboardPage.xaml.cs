@@ -260,6 +260,7 @@ public partial class DashboardPage
             ? new UpcomingVm(j.Name, $"{j.Group} · Mesai nedeniyle ertelendi", until, TimeSpan.FromHours(24))
             : new UpcomingVm(j.Name, $"{j.Group} · {j.Schedule.Describe()}", Next(TaskPlanner.JobTask(j.Id)), Window(j.Schedule))));
         list.AddRange(Db.Rules().Where(r => r.Schedule.Type != "none").Select(r => new UpcomingVm(r.Name, $"{r.Group} · {r.Schedule.Describe()}", Next(TaskPlanner.RuleTask(r.Id)), Window(r.Schedule))));
+        list.AddRange(Db.Plans().Where(p => p.Schedule.Type != "none").Select(p => new UpcomingVm(p.Name, $"Görev planı · {p.Schedule.Describe()}", Next(TaskPlanner.PlanTask(p.Id)), Window(p.Schedule))));
         _upcoming = list.OrderBy(u => u.SortKey).ToList();
         Upcoming.ItemsSource = _upcoming;
         TimelineHost.Content = jobs.Count == 0 ? null : JobTimelineView.Build(

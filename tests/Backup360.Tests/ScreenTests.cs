@@ -128,6 +128,53 @@ public class ScreenTests
         }
     }
 
+    /// <summary>Görev planı tasarımcısı: kutular eklenir, oklar bağlanır, döngü reddedilir; süren planın durumu kutularda görünür.</summary>
+    private static void Plans_()
+    {
+        var sync = Db.Jobs().FirstOrDefault(j => j.Mode == "sync") ?? new Job { Name = "Drive'a gönder", Mode = "sync", SyncKind = "folder", RemoteFolder = "Yedek" };
+        if (sync.Id == 0) Db.Save(sync);
+        var sql = Db.Jobs().First(j => j.Mode == "database");
+        var plan = new Plan { Name = "Gece akışı", Schedule = new Schedule { Type = "daily", Time = "01:00" } };
+        var w = new PlanWindow(plan);
+        var a = w.Add(new PlanStep { Kind = "job", RefId = sql.Id });
+        var b = w.Add(new PlanStep { Kind = "job", RefId = sync.Id });
+        var c = w.Add(new PlanStep { Kind = "reorganize", RefId = sql.Id });
+        var d = w.Add(new PlanStep { Kind = "mail" }, new System.Windows.Point(304, 156));
+        Assert.Equal(2, w.Plan.Links.Count);   // arka arkaya eklenenler kendiliğinden bağlanır
+        Assert.Null(w.Connect(a, d, "failure"));
+        Assert.Contains("döngü", w.Connect(c, a));
+        Assert.Equal(3, w.Plan.Links.Count);
+        w.Apply();
+        Db.Save(plan);
+        w.Close();
+        Core.Plans.SaveState(plan.Id, new()
+        {
+            [a.Key] = new("success", "27 öğe", "01:00:02", "01:34:10"), [b.Key] = new("running", "", "01:34:11", ""),
+            [c.Key] = new("waiting", "", "", ""), [d.Key] = new("skipped", "Ok koşulu sağlanmadı", "", "01:34:10"),
+        });
+        // Farenin yaptığı: kutunun altındaki yeşil noktaya basılır, ok boşa bırakılırsa bağlanmaz, başka kutuya bırakılırsa bağlanır.
+        var drag = new PlanWindow(plan) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000, Top = -6000, ShowInTaskbar = false };
+        drag.Show();
+        Pump(500);
+        void Pull(PlanStep from, System.Windows.Point to)
+        {
+            var port = Tree(drag).OfType<System.Windows.Shapes.Ellipse>().Single(x => Canvas.GetLeft(x) == from.X + 117 && Canvas.GetTop(x) == from.Y + 64);
+            port.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+            drag.Release(to);
+        }
+        Pull(b, new System.Windows.Point(900, 900));
+        Assert.Equal(3, drag.Plan.Links.Count);
+        Pull(b, new System.Windows.Point(d.X + 40, d.Y + 30));
+        Assert.Contains(drag.Plan.Links, l => l.From == b.Key && l.To == d.Key && l.When == "success");
+        Assert.Equal(3, plan.Links.Count);   // Kaydet'e basılmadan asıl plan değişmez
+        drag.Close();
+        Shot(new PlanWindow(plan), "gorev-plani.png");
+        ThemeService.Set("light", ThemeService.AccentKey);
+        Shot(new PlanWindow(plan), "gorev-plani-acik.png");
+        File.Move(Path.Combine(ImgDir(), "gorev-plani-acik.png"), Path.Combine(Path.GetTempPath(), "b360-gorev-plani-acik.png"), true);
+        ThemeService.Set("dark", ThemeService.AccentKey);
+    }
+
     [Fact]
     public void All_screens_render_without_errors()
     {
@@ -406,6 +453,8 @@ public class ScreenTests
         Shot(new TargetEditorWindow(), "hedef.png");
         Shot(new ScanWindow(start: false), "tarama.png", null, 400);
         Shot(new RuleEditorWindow(new MoveRule()), "kural.png");
+        Plans_();
+        Page(typeof(PlansPage), "gorev-planlari.png");
         var projects = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "b360-icindekiler")).FullName;
         foreach (var n in new[] { "ERP", "Muhasebe", "Satis", "Stok", "Web" }) Directory.CreateDirectory(Path.Combine(projects, n));
         File.WriteAllText(Path.Combine(projects, "notlar.txt"), "x");

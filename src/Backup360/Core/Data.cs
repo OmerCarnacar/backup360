@@ -143,7 +143,7 @@ public static class Db
     private static readonly TimeSpan HeldTimeout = TimeSpan.FromMinutes(2);
 
     /// <summary>Şemanın sürümü; veritabanında PRAGMA user_version olarak durur. 0: 2026.12.22.1053 ve öncesi.</summary>
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
 
     /// <summary>Tabloları kurar ya da eski sürümün tablolarını yeni şemaya geçirir. Geçiş ya tamamen yapılır ya hiç.</summary>
     public static void Init()
@@ -152,8 +152,13 @@ public static class Db
             Atomic(() =>
             {
                 if (Version() >= SchemaVersion) return;   // beklerken başka bir süreç geçirdi
-                CreateBase();
-                AddKeys();
+                if (Version() < 1)
+                {
+                    CreateBase();
+                    AddKeys();
+                }
+                // Sürüm 2: görev planları. Yalnızca yeni tablo; önceki sürüm de bu veritabanını açabilir.
+                Exec("CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, data TEXT NOT NULL)");
                 Exec($"PRAGMA user_version={SchemaVersion}");
             });
         TargetStore.ImportLegacy();
@@ -371,6 +376,23 @@ public static class Db
         Forget("rule", id, TaskPlanner.RuleTask(id));
     });
 
+    public static List<Plan> Plans() => Query("SELECT id,data FROM plans ORDER BY name", r => Parse<Plan>(r.GetInt64(0), r.GetString(1)));
+    public static Plan? GetPlan(long id) => Query("SELECT id,data FROM plans WHERE id=$i", r => Parse<Plan>(r.GetInt64(0), r.GetString(1)), ("$i", id)).FirstOrDefault();
+
+    public static void Save(Plan p)
+    {
+        var data = JsonSerializer.Serialize(p);
+        if (p.Id == 0) p.Id = Insert("INSERT INTO plans(name,data) VALUES($n,$d)", ("$n", p.Name), ("$d", data));
+        else Exec("UPDATE plans SET name=$n,data=$d WHERE id=$i", ("$n", p.Name), ("$d", data), ("$i", p.Id));
+    }
+
+    public static void DeletePlan(long id) => Atomic(() =>
+    {
+        Exec("DELETE FROM plans WHERE id=$i", ("$i", id));
+        Forget("plan", id, TaskPlanner.PlanTask(id));
+        Core.Plans.ForgetState(id);
+    });
+
     /// <summary>Kuralın başlangıç içeriğini değiştirir; <see cref="Atomic"/> içinde çağrılır.</summary>
     public static void ReplaceBaseline(long ruleId, List<(string Path, long Size, long Mtime)> files)
     {
@@ -434,7 +456,7 @@ public static class Db
     {
         var limit = DateTime.Now.AddMinutes(-2).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         var closed = 0;
-        foreach (var run in Query($"SELECT {RunColumns} FROM runs WHERE status='running' AND kind IN ('job','rule','audit') AND started<$l", MapRun, ("$l", limit)))
+        foreach (var run in Query($"SELECT {RunColumns} FROM runs WHERE status='running' AND kind IN ('job','rule','audit','plan') AND started<$l", MapRun, ("$l", limit)))
         {
             if (liveKeys.Contains($"{run.Kind}-{run.RefId}")) continue;
             closed += Exec("UPDATE runs SET ended=$e,status='failed',detail=$d WHERE id=$i AND status='running'",

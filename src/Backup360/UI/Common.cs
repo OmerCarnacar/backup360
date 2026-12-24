@@ -232,7 +232,7 @@ public sealed class LiveCardVm(ICommand? stop = null) : Observable
     private static readonly Dictionary<string, string> Stages = new()
     {
         ["scan"] = "Karşılaştırılıyor", ["archive"] = "Sıkıştırılıyor", ["verify"] = "Arşiv doğrulanıyor", ["upload"] = "Aktarılıyor", ["check"] = "Hedefteki kopya doğrulanıyor",
-        ["retention"] = "Eski yedekler temizleniyor", ["sqlbackup"] = "Veritabanı yedekleniyor", ["sqlverify"] = "Yedek doğrulanıyor", ["sqlrestore"] = "Geri yükleme sınavı ve CHECKDB", ["move"] = "Taşınıyor",
+        ["retention"] = "Eski yedekler temizleniyor", ["sqlbackup"] = "Veritabanı yedekleniyor", ["sqlverify"] = "Yedek doğrulanıyor", ["sqlrestore"] = "Geri yükleme sınavı ve CHECKDB", ["move"] = "Taşınıyor", ["plan"] = "Adım çalışıyor",
     };
 
     public const int FlowLines = 7;

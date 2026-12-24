@@ -316,6 +316,7 @@ public sealed class RunLog : IDisposable
         "ertelenen" => "mesai bitince ertelenen yedeği başlatma",
         "yeniden" => "başarısız çalışmanın yeniden denemesi",
         "grup" => "grup çalıştırması",
+        "plan" => "görev planı",
         _ when due is { } d && (now ?? DateTime.Now) - d > TimeSpan.FromMinutes(10) => "kaçırılan zamanlamanın telafisi",
         _ => "zamanlayıcı",
     };

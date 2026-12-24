@@ -36,6 +36,7 @@
                 <ui:NavigationViewItem x:Name="NavFolder" Content="Klasör Yedekleme" Icon="{ui:SymbolIcon FolderArrowUp24}" TargetPageType="{x:Type p:FolderBackupPage}" />
                 <ui:NavigationViewItem x:Name="NavSql" Content="SQL Yedekleme" Icon="{ui:SymbolIcon Database24}" TargetPageType="{x:Type p:SqlBackupPage}" />
                 <ui:NavigationViewItem Content="Geri Yükle" Icon="{ui:SymbolIcon ArrowUndo24}" TargetPageType="{x:Type p:RestorePage}" />
+                <ui:NavigationViewItem x:Name="NavPlans" Content="Görev Planları" Icon="{ui:SymbolIcon Flow20}" TargetPageType="{x:Type p:PlansPage}" />
                 <ui:NavigationViewItemHeader Text="EŞİTLEME" />
                 <ui:NavigationViewItem x:Name="NavFolderSync" Content="Klasör Eşitleme" Icon="{ui:SymbolIcon FolderSync24}" TargetPageType="{x:Type p:FolderSyncPage}" />
                 <ui:NavigationViewItem x:Name="NavSqlSync" Content="SQL Eşitleme" Icon="{ui:SymbolIcon DatabaseArrowRight20}" TargetPageType="{x:Type p:SqlSyncPage}" />

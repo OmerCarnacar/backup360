@@ -25,6 +25,7 @@ public sealed class ActivityView : UserControl
         ["sync"] = new[] { ("scan", "Karşılaştır"), ("upload", "Farkları aktar") },
         ["audit"] = new[] { ("scan", "Hedefleri karşılaştır"), ("audit", "İndir ve aç") },
         ["move"] = new[] { ("scan", "Yeni dosya bul"), ("move", "Taşı") },
+        ["plan"] = new[] { ("plan", "Adımları sırayla çalıştır") },
     };
 
     public const int FlowLines = 6;
