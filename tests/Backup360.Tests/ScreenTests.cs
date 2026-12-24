@@ -169,6 +169,16 @@ public class ScreenTests
         Assert.Equal(3, plan.Links.Count);   // Kaydet'e basılmadan asıl plan değişmez
         drag.Close();
         Shot(new PlanWindow(plan), "gorev-plani.png");
+        // İş penceresindeki "Başka işe bağla": ilk kutu işin kendisidir, tıklanan ikinci görev ona bağlanır.
+        var linked = new Plan();
+        var start = PlanWindow.StartingWith(linked, sql);
+        var other = start.Add(new PlanStep { Kind = "job", RefId = sync.Id });
+        Assert.Equal((sql.Id, other.Key), (start.Plan.Steps[0].RefId, start.Plan.Links.Single().To));
+        start.Apply();
+        Assert.Equal(sql.Name + " akışı", linked.Name);
+        start.Close();
+        Shot(PlanWindow.StartingWith(new Plan(), sql), "is-bagla.png");
+        File.Move(Path.Combine(ImgDir(), "is-bagla.png"), Path.Combine(Path.GetTempPath(), "b360-is-bagla.png"), true);
         ThemeService.Set("light", ThemeService.AccentKey);
         Shot(new PlanWindow(plan), "gorev-plani-acik.png");
         File.Move(Path.Combine(ImgDir(), "gorev-plani-acik.png"), Path.Combine(Path.GetTempPath(), "b360-gorev-plani-acik.png"), true);

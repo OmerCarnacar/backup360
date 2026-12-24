@@ -185,7 +185,7 @@ public abstract class JobsPageBase : BoardPage
                     : new CardAction("Süre hesapla", WUI.SymbolRegular.Timer24, new RelayCommand(() => Ui.Guard(() => EstimateAsync(j)))),
                 new CardAction("Sil", WUI.SymbolRegular.Delete24, new RelayCommand(() => Ui.Guard(() => DeleteAsync(j))), true),
             };
-            return (Group: j.Group, Card: new CardVm(icon, accent, j.Name, source ?? "", chips.ToArray(), status, color, j.Schedule.Describe() + LastTime(last), actions) { Live = LiveFor("job", j.Id), Logo = j.Mode == "database" ? Brand.ForDb(j.DbEngine) : null, Days = DayRows("job", j.Id), StatusCommand = last?.Status is "failed" or "warning" or "corrupt" or "ransomware" ? new RelayCommand(() => Ui.Navigate(this, typeof(ProblemsPage))) : null, Open = new RelayCommand(() => new JobDetailWindow(j) { Owner = OwnerWindow }.ShowDialog()) });
+            return (Group: j.Group, Card: new CardVm(icon, accent, j.Name, source ?? "", chips.ToArray(), status, color, j.Schedule.Describe() + LastTime(last), actions) { Live = LiveFor("job", j.Id), Logo = j.Mode == "database" ? Brand.ForDb(j.DbEngine) : null, Days = DayRows("job", j.Id), StatusCommand = last?.Status is "failed" or "warning" or "corrupt" or "ransomware" ? new RelayCommand(() => Ui.Navigate(this, typeof(ProblemsPage))) : null, Open = new RelayCommand(() => { new JobDetailWindow(j) { Owner = OwnerWindow }.ShowDialog(); Ui.Guard(ReloadAsync); }) });
         }).ToList();
 
         Board.SetGroups(cards.GroupBy(c => c.Group, c => c.Card, StringComparer.OrdinalIgnoreCase),
@@ -210,13 +210,19 @@ public abstract class JobsPageBase : BoardPage
 
     private async Task EditAsync(Job job)
     {
+        if (await EditJobAsync(job, OwnerWindow)) await ReloadAsync();
+    }
+
+    /// <summary>İşi düzenleme penceresinde açar; kaydedilirse zamanlaması da uygulanır ve true döner.</summary>
+    public static async Task<bool> EditJobAsync(Job job, Window owner)
+    {
         var targets = await Cloud.ListTargetsAsync();
-        Window editor = job.Mode == "sync" ? new SyncEditorWindow(job, targets) : new JobEditorWindow(job, targets, _section);
-        editor.Owner = OwnerWindow;
-        if (editor.ShowDialog() != true) return;
+        Window editor = job.Mode == "sync" ? new SyncEditorWindow(job, targets) : new JobEditorWindow(job, targets, SectionOf(job));
+        editor.Owner = owner;
+        if (editor.ShowDialog() != true) return false;
         Db.Save(job);
         await TaskPlanner.ApplyAsync(job);
-        await ReloadAsync();
+        return true;
     }
 
     private static async Task EstimateAsync(Job job)

@@ -122,6 +122,16 @@ public sealed class PlanWindow : WUI.FluentWindow
         ShowSide();
     }
 
+    /// <summary>Verilen işle başlayan yeni plan; sonradan tıklanan ilk görev bu işe bağlanır.</summary>
+    public static PlanWindow StartingWith(Plan plan, Job job)
+    {
+        plan.Name = job.Name + " akışı";
+        for (var i = 2; Db.Plans().Any(p => string.Equals(p.Name, plan.Name, StringComparison.OrdinalIgnoreCase)); i++) plan.Name = $"{job.Name} akışı {i}";
+        var window = new PlanWindow(plan);
+        window.Add(new PlanStep { Kind = "job", RefId = job.Id });
+        return window;
+    }
+
     /// <summary>Ekrandakini planın asıl kaydına yazar; eksik varsa ArgumentException.</summary>
     public void Apply()
     {
@@ -497,6 +507,7 @@ public sealed class PlanWindow : WUI.FluentWindow
 
     private void ShowStep(PlanStep s)
     {
+        if (Plan.Steps.Count == 1) Tip(WUI.SymbolRegular.Link24, Fmt.Success, "Şimdi ikinci işi seçin", "Soldaki listeden tıklayın; bu kutuya kendiliğinden bağlanır ve bu iş bitince başlar.");
         Heading(Plans.Label(s.Kind));
         if (_state.GetValueOrDefault(s.Key) is { Detail.Length: > 0 } state) Text("Son çalışma: " + state.Detail, Fmt.Status(state.Status).Color);
         if (s.Kind == "job")
@@ -642,12 +653,26 @@ public sealed class PlansPage : BoardPage
 
     private async Task EditAsync(Plan plan)
     {
-        if (new PlanWindow(plan) { Owner = OwnerWindow }.ShowDialog() != true) return;
+        if (await SaveAsync(new PlanWindow(plan) { Owner = OwnerWindow }, plan)) await ReloadAsync();
+    }
+
+    /// <summary>İşi başka bir işe bağlar: işin planı varsa o açılır, yoksa ilk kutusu bu iş olan yeni bir plan.</summary>
+    public static async Task LinkAsync(Job job, Window owner)
+    {
+        var plan = Db.Plans().FirstOrDefault(p => p.Steps.Any(s => s.Kind == "job" && s.RefId == job.Id));
+        var window = plan != null ? new PlanWindow(plan) : PlanWindow.StartingWith(plan = new Plan(), job);
+        window.Owner = owner;
+        await SaveAsync(window, plan);
+    }
+
+    private static async Task<bool> SaveAsync(PlanWindow window, Plan plan)
+    {
+        if (window.ShowDialog() != true) return false;
         Db.Save(plan);
         // Adımlar değişmiş olabilir: eski adımların açık sorunları hiç kapanmazdı. Sorun sürüyorsa sonraki çalışma yeniden açar.
         Problems.Resolve(Problems.List(0, true).Where(p => p.Kind == "plan" && p.RefId == plan.Id).Select(p => p.Id));
         await TaskPlanner.ApplyAsync(plan);
-        await ReloadAsync();
+        return true;
     }
 
     private async Task DeleteAsync(Plan plan)

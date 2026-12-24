@@ -36,6 +36,9 @@ public sealed class JobDetailWindow : WUI.FluentWindow
     // süren öğede yalnızca süre yazıları güncellenir. Böylece liste titremez, kaydırma ve açık öğeler yerinde kalır.
     private readonly Dictionary<string, (string Key, FrameworkElement View, Action? Tick)> _views = new(StringComparer.OrdinalIgnoreCase);
     private long _shownRun = -1;
+    private readonly WUI.Button _run = new() { Margin = new Thickness(0, 0, 8, 0), MinWidth = 140 };
+    private DateTime _runAsked = DateTime.MinValue;   // başlatılan süreç görünene kadar düğme bekler
+    private bool _runActive;
 
     public JobDetailWindow(Job job, string? tab = null)
     {
@@ -66,6 +69,14 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         var sub = new TextBlock { Text = Kind(job) + "  ·  " + job.Schedule.Describe(), FontSize = 13, Margin = new Thickness(0, 2, 0, 0) };
         sub.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
         titles.Children.Add(sub);
+        var commands = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+        _run.Click += (_, _) => Ui.Guard(RunOrStopAsync);
+        var edit = new WUI.Button { Content = "Düzenle", Icon = Ui.Symbol(WUI.SymbolRegular.Edit24), Margin = new Thickness(0, 0, 8, 0) };
+        var link = new WUI.Button { Content = "Başka işe bağla", Icon = Ui.Symbol(WUI.SymbolRegular.Flow20), ToolTip = "Bu iş bitince başka bir iş ya da SQL bakımı başlasın" };
+        link.Click += (_, _) => Ui.Guard(() => PlansPage.LinkAsync(job, this));
+        foreach (var b in new[] { _run, edit, link }) commands.Children.Add(b);
+        titles.Children.Add(commands);
+        ShowRunButton();
         head.Children.Add(titles);
         var pick = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         pick.Children.Add(new TextBlock { Text = "Çalışma", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), Opacity = 0.75 });
@@ -135,7 +146,14 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         logTab.Children.Add(_log);
         tabs.Items.Add(new TabItem { Header = "Günlük", Content = logTab });
         tabs.Items.Add(new TabItem { Header = "Yedekler", Content = BuildBackups() });
-        tabs.Items.Add(new TabItem { Header = "Ayarlar", Content = new ScrollViewer { Content = BuildSettings(job), Padding = new Thickness(0, 8, 8, 0) } });
+        var settings = new ScrollViewer { Content = BuildSettings(job), Padding = new Thickness(0, 8, 8, 0) };
+        tabs.Items.Add(new TabItem { Header = "Ayarlar", Content = settings });
+        edit.Click += (_, _) => Ui.Guard(async () =>
+        {
+            if (!await JobsPageBase.EditJobAsync(job, this)) return;
+            (Title, ((TextBlock)titles.Children[0]).Text, sub.Text) = (job.Name, job.Name, Kind(job) + "  ·  " + job.Schedule.Describe());
+            settings.Content = BuildSettings(job);
+        });
         if (job.Mode == "database" && job.DbEngine == "mssql")
         {
             // Boyutlar sekme ilk açıldığında sunucudan okunur; pencere açılışını bekletmez.
@@ -237,9 +255,35 @@ public sealed class JobDetailWindow : WUI.FluentWindow
             if (choice.Run.Id != _shownRun) { _open.Clear(); _shownLog = ""; }
             ShowRun();
         };
-        _timer.Tick += (_, _) => Refresh();
+        _timer.Tick += (_, _) => { ShowRunButton(); Refresh(); };
         Loaded += (_, _) => { LoadRuns(); _timer.Start(); };
         Closed += (_, _) => _timer.Stop();
+    }
+
+    /// <summary>İş çalışmıyorsa "Şimdi çalıştır", çalışıyorsa "Durdur".</summary>
+    private void ShowRunButton()
+    {
+        _runActive = LiveFiles.ReadAll().Any(s => s.Kind == "job" && s.RefId == _job.Id);
+        var waiting = !_runActive && DateTime.Now - _runAsked < TimeSpan.FromSeconds(12);
+        if (_runActive) _runAsked = DateTime.MinValue;
+        _run.IsEnabled = !waiting;
+        _run.Content = _runActive ? "Durdur" : waiting ? "Başlatılıyor…" : "Şimdi çalıştır";
+        _run.Icon = Ui.Symbol(_runActive ? WUI.SymbolRegular.Stop24 : WUI.SymbolRegular.Play24);
+        _run.Appearance = _runActive ? WUI.ControlAppearance.Danger : WUI.ControlAppearance.Primary;
+    }
+
+    private async Task RunOrStopAsync()
+    {
+        if (_runActive)
+        {
+            if (await Ui.Confirm($"\"{_job.Name}\" çalışıyor. Durdurulsun mu?")) Launcher.Cancel("job", _job.Id);
+            return;
+        }
+        if (!await Ui.ConfirmWorkHours(_job)) return;
+        if (await Ui.AskRun(_job) is not var (full, replace)) return;
+        Launcher.Start("job", _job.Id, full, replace);
+        _runAsked = DateTime.Now;
+        ShowRunButton();
     }
 
     private static TextBlock Value() => new() { FontSize = 15, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
