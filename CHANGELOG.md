@@ -1,3 +1,9 @@
+## 2026.12.24.1044
+
+### Eklendi
+- İş ayrıntısı penceresinden işlem yapılabilir: Şimdi çalıştır (iş sürerken Durdur), Düzenle ve Başka işe bağla
+- Başka işe bağla, görev planı ekranını bu iş ilk kutu olarak açar; soldan tıklanan ikinci iş kendiliğinden bağlanır. İşin planı varsa o plan açılır
+
 ## 2026.12.24.0915
 
 ### Eklendi
