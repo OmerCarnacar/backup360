@@ -1,3 +1,13 @@
+## 2026.12.25.1432
+
+### Düzeltildi
+- Görev planının çalıştırdığı "Elle" iş mesai saatinde ertelenince mesai bitiminde başlar; önceden hiç başlamıyordu
+- Mesaiye denk gelen günlük ya da haftalık plan bütün olarak bekler ve mesai bitince bütün adımlarıyla çalışır; önceden ertelenen işin ardındaki adımlar o gün çalışmıyordu
+- Zamanlaması plana taşınan iş gece öncesi ön kontrolde ve disk doluluk tahmininde kalır
+- Bir adımın zaman aşımına uğraması planı "Kullanıcı iptal etti" diye bitirmez; adım hatalı sayılır ve "hata olursa" oku çalışır
+- Panodaki aktarılan veri, plan ile işini iki kez saymaz
+- Başka oturumda çalışan zamanlanmış yedek denetimi durdurulabilir
+
 ## 2026.12.24.1044
 
 ### Eklendi
