@@ -211,11 +211,13 @@ public partial class DashboardPage
         var recent = all.Where(r => DateTime.TryParse(r.Started, out var d) && d > DateTime.Now.AddDays(-7)).ToList();
         var failures = recent.Count(r => r.Status is "failed" or "corrupt");
         var allJobs = Db.Jobs();
-        StatOk.Text = $"{allJobs.Count(j => j.Schedule.Type != "none")} / {allJobs.Count}";
+        StatOk.Text = $"{allJobs.Count(j => Plans.ScheduleOf(j).Type != "none")} / {allJobs.Count}";
         StatBad.Text = (await Cloud.ListTargetsAsync()).Count.ToString();
-        StatSent.Text = Fmt.Size(recent.Sum(r => r.Bytes));
-        var seconds = recent.Where(r => r.Bytes > 0).Sum(Fmt.RunSeconds);
-        StatSpeed.Text = seconds > 0 ? $"{Fmt.Size(recent.Sum(r => r.Bytes) / seconds)}/sn" : "—";
+        // Planın boyutu, işlerinin toplamıdır; işler zaten sayılıyor.
+        var sent = recent.Where(r => r.Bytes > 0 && r.Kind != "plan").ToList();
+        StatSent.Text = Fmt.Size(sent.Sum(r => r.Bytes));
+        var seconds = sent.Sum(Fmt.RunSeconds);
+        StatSpeed.Text = seconds > 0 ? $"{Fmt.Size(sent.Sum(r => r.Bytes) / seconds)}/sn" : "—";
         DrawChart();
 
         var running = LiveFiles.ReadAll().Where(s => s.Kind == "job").Select(s => s.RefId).ToHashSet();

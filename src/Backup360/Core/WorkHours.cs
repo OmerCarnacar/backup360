@@ -101,7 +101,7 @@ public static class WorkHours
 
     /// <summary>Mesai bittiği için artık başlatılabilecek ertelenmiş işler.</summary>
     public static List<Job> Ready(DateTime now) =>
-        Db.Jobs().Where(j => j.Schedule.Type != "none" && IsDeferred(j.Id) && Blocks(j, now) == null).ToList();
+        Db.Jobs().Where(j => IsDeferred(j.Id) && Blocks(j, now) == null && Plans.ScheduleOf(j).Type != "none").ToList();
 
     /// <summary>Elle başlatma engellenmez, ama mesai içindeyse sorulacak soru.</summary>
     public static string? ManualWarning(IEnumerable<Job> jobs, DateTime now)

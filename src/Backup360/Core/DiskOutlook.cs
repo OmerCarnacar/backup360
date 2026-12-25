@@ -31,16 +31,17 @@ public static class DiskOutlook
         var recent = days.Take(7).ToList();
         // Günde bir çalışan işte elle ya da hatadan sonra yinelenen çalışma her gün tekrarlanmaz: o günün en büyüğü sayılır.
         // Önceden toplanıyordu, bir kez elle çalıştırmak gecelik tahmini bir hafta boyunca şişiriyordu.
-        var once = job.Schedule.Type is "daily" or "weekly";
+        var schedule = Plans.ScheduleOf(job);
+        var once = schedule.Type is "daily" or "weekly";
         var perDay = (long)recent.Average(g => once ? g.Max(r => r.Bytes) : g.Sum(r => r.Bytes));
-        var runs = job.Schedule.Type switch
+        var runs = schedule.Type switch
         {
-            "minutes" => 1440.0 / Math.Max(1, job.Schedule.Interval),
-            "hourly" => 24.0 / Math.Max(1, job.Schedule.Interval),
+            "minutes" => 1440.0 / Math.Max(1, schedule.Interval),
+            "hourly" => 24.0 / Math.Max(1, schedule.Interval),
             "daily" or "weekly" => 1,
             _ => recent.Average(g => g.Count()),
         };
-        if (job.Schedule.Type is "minutes" or "hourly")
+        if (schedule.Type is "minutes" or "hourly")
         {
             // Sık çalışan iş (log yedeği): ilk çalışma birikmiş logu taşır ve bir daha yazılmaz; o günün toplamı da
             // yarım kalmış olabilir. Çalışma başına ortalama, günlük çalışma sayısıyla çarpılır.
@@ -75,8 +76,8 @@ public static class DiskOutlook
         // Diskte kullanılandan çoğu duruyor olamaz (yedekler elle silinmiş olabilir).
         while (stored.Count > 0 && stored.Sum(x => x.Item2) > used) stored.RemoveAt(0);
 
-        var weekly = job.Schedule.Type == "weekly"
-            ? job.Schedule.Days.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(d => Enum.TryParse<DayOfWeek>(d, true, out var x) ? (DayOfWeek?)x : null).OfType<DayOfWeek>().ToHashSet()
+        var weekly = schedule.Type == "weekly"
+            ? schedule.Days.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(d => Enum.TryParse<DayOfWeek>(d, true, out var x) ? (DayOfWeek?)x : null).OfType<DayOfWeek>().ToHashSet()
             : null;
         return new DiskStream(job.Name, perDay, d => weekly == null || weekly.Contains(d), keepDays, batches, stored, job.DeleteOldestWhenFull);
     }

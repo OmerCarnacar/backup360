@@ -201,6 +201,116 @@ public class PlanTests
         Assert.Empty(TaskPlanner.OverduePlans(now));
     }
 
+    private static void WorkingHours(double from, double to) => WorkHours.Save(new WorkHoursSettings
+    {
+        Enabled = true, Weekend = true, Start = DateTime.Now.AddHours(from).ToString("HH:mm"), End = DateTime.Now.AddHours(to).ToString("HH:mm"),
+    });
+
+    private static Job Manual(Sandbox s, string name)
+    {
+        var job = new Job { Name = name, Mode = "archive", Sources = new() { s.Tree(name) }, Formats = new() { "zip" }, Targets = new() { "gdrive" }, KeepDays = 5 };
+        Db.Save(job);
+        return job;
+    }
+
+    /// <summary>"Elle" işi plan çalıştırıyorsa ertelenince mesai bitiminde başlar; önceden "kendiliğinden başlar" deniyor, hiç başlamıyordu.</summary>
+    [Fact]
+    public void Deferred_manual_job_of_a_plan_starts_after_working_hours()
+    {
+        using var s = new Sandbox();
+        WorkingHours(-2, 2);
+        Job job = Manual(s, "Gece"), alone = Manual(s, "Elle");
+        Db.Save(new Plan { Name = "Akis", Schedule = new Schedule { Type = "hourly", Interval = 4 }, Steps = { Step("a", 0, id: job.Id) } });
+        Assert.True(WorkHours.TryDefer(job, DateTime.Now));
+        Assert.True(WorkHours.TryDefer(alone, DateTime.Now));
+        Assert.Empty(WorkHours.Ready(DateTime.Now));
+        Assert.Equal(job.Id, Assert.Single(WorkHours.Ready(DateTime.Now.AddHours(5))).Id);   // hiçbir planda olmayan elle iş başlatılmaz
+    }
+
+    /// <summary>Gerçek programla: mesaiye denk gelen günlük plan bütün olarak bekler, mesai bitince bütün adımlarıyla çalışır.</summary>
+    [Fact]
+    public async Task Daily_plan_waits_as_a_whole_for_the_end_of_working_hours()
+    {
+        using var s = new Sandbox();
+        WorkingHours(-2, 2);
+        Db.SetSetting("guard_enabled", "0");
+        Job first = Manual(s, "Gece"), second = Manual(s, "Gonder");
+        var plan = new Plan { Name = "Akis", Schedule = new Schedule { Type = "daily", Time = DateTime.Now.AddHours(-1).ToString("HH:mm") }, Steps = { Step("a", 0, id: first.Id), Step("b", 100, id: second.Id) }, Links = { Link("a", "b") } };
+        Db.Save(plan);
+        Db.SetSetting(TaskPlanner.SinceKey(TaskPlanner.PlanTask(plan.Id)), DateTime.Now.AddDays(-3).ToString("o"));
+        async Task Guard()
+        {
+            var psi = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Backup360.exe"), "--run-guard") { UseShellExecute = false, CreateNoWindow = true };
+            psi.Environment["BACKUP360_DATA"] = Path.Combine(s.Root, "data");
+            using var p = Process.Start(psi)!;
+            await p.WaitForExitAsync();
+        }
+        using (var p = Run(s, plan)) { await p.WaitForExitAsync(); Assert.Equal(0, p.ExitCode); }
+        await Guard();
+        await Task.Delay(1500);
+        Assert.Null(Db.LastRun("plan", plan.Id));   // kayıt açılsaydı "kaçırılmış" sayılmaz, o gün hiç çalışmazdı
+
+        WorkingHours(-3, -0.02);
+        await Guard();
+        for (var i = 0; i < 200 && Db.LastRun("plan", plan.Id)?.Status is null or "running"; i++) await Task.Delay(200);
+        Assert.Equal("2 adım: 2 tamam", Db.LastRun("plan", plan.Id)!.Detail);
+        Assert.Equal("success", Db.LastRun("job", second.Id)!.Status);
+        await Task.Delay(1000);   // çalışma klasörü kapanırken süreç bitsin
+    }
+
+    /// <summary>Adımın zaman aşımı "kullanıcı iptal etti" sayılmaz: adım hatalı biter, "hata olursa" oku çalışır.</summary>
+    [Fact]
+    public async Task Timeout_in_a_step_is_a_failure_not_a_cancellation()
+    {
+        using var s = new Sandbox();
+        Job slow = new() { Name = "Yavas" }, notify = new() { Name = "Bildir" };
+        Db.Save(slow); Db.Save(notify);
+        var plan = new Plan { Name = "Akis", Steps = { Step("a", 0, id: slow.Id), Step("b", 100, id: notify.Id) }, Links = { Link("a", "b", "failure") } };
+        Db.Save(plan);
+        var before = PlanRunner.RunChild;
+        try
+        {
+            PlanRunner.RunChild = (_, id, _, _) => id == slow.Id ? throw new TaskCanceledException() : Task.FromResult(new BackupRunner.Outcome("success", "", 0));
+            var r = await PlanRunner.RunAsync(plan.Id, null, default);
+            Assert.Equal(("failed", "2 adım: 1 tamam, 1 hatalı"), (r.Status, r.Detail));
+        }
+        finally { PlanRunner.RunChild = before; }
+    }
+
+    /// <summary>Zamanlaması plana taşınan iş ön kontrolde ve disk tahmininde kalır.</summary>
+    [Fact]
+    public void Job_started_by_a_plan_is_still_checked_and_counted()
+    {
+        using var s = new Sandbox();
+        const long gb = 1L << 30;
+        Job job = Manual(s, "Gece"), other = Manual(s, "Baska");
+        foreach (var j in new[] { job, other })
+        {
+            var id = Db.StartRun("job", j.Id, j.Name);
+            Db.FinishRun(id, "success", "", 10 * gb);
+        }
+        (string, long, long)? Disk(string _) => ("Y:/", 500 * gb, 1000 * gb);
+        Assert.Null(Preflight.Upcoming(job, DateTime.Now));
+        Assert.Equal(10 * gb, Assert.Single(DiskSpace.Forecast(other, Disk)).DailyBytes);
+        Db.Save(new Plan { Name = "Akis", Schedule = new Schedule { Type = "daily", Time = "01:00" }, Steps = { Step("a", 0, id: job.Id) } });
+        Assert.NotNull(Preflight.Upcoming(job, DateTime.Now));
+        Assert.Equal(20 * gb, Assert.Single(DiskSpace.Forecast(other, Disk)).DailyBytes);
+    }
+
+    // YENI-API
+    [Fact]
+    public void Stop_file_reaches_a_run_in_another_session()
+    {
+        using var s = new Sandbox();
+        File.WriteAllText(Launcher.StopFile("audit", 0), "eski istek");
+        using var stopped = new ManualResetEventSlim();
+        using var watch = Launcher.WatchStop("audit", 0, stopped.Set);
+        Assert.False(stopped.Wait(2500));   // önceki çalışmadan kalan istek sayılmaz
+        File.WriteAllText(Launcher.StopFile("audit", 0), "dur");
+        Assert.True(stopped.Wait(10_000));
+    }
+    // YENI-API-SON
+
     [Fact]
     public void Version_one_database_gets_the_plans_table()
     {

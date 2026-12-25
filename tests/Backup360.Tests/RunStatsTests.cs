@@ -8,6 +8,14 @@ public class RunStatsTests
     private static RunRecord Run(string started, string status, long bytes, string name = "A", string? ended = null) =>
         new(1, "job", 1, name, started, ended ?? started, status, "", bytes);
 
+    /// <summary>Planın boyutu işlerinin toplamıdır; ikisi birden sayılınca aktarılan veri iki katı görünüyordu.</summary>
+    [Fact]
+    public void Plan_and_its_job_are_not_counted_twice()
+    {
+        var job = Run("2026-11-09 01:00:00", "success", 5);
+        Assert.Equal(5, RunStats.Build(new[] { job, job with { Kind = "plan" } }, "daily", Today).Sum(b => b.Bytes));
+    }
+
     private static readonly DateTime Today = new(2026, 11, 9);   // Pazartesi
 
     [Fact]

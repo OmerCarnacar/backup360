@@ -70,6 +70,15 @@ public static class Launcher
             using (ev) ev.Set();
     }
 
+    /// <summary>Durdurma dosyasını izler. Önceki çalışmadan kalmış istek silinir, bu çalışmayı durdurmaz.</summary>
+    public static IDisposable WatchStop(string kind, long id, Action stop)
+    {
+        var file = StopFile(kind, id);
+        try { File.Delete(file); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return new Timer(_ => { if (File.Exists(file)) stop(); }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+    }
+
     public static void Open(string url) => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
 }
 
@@ -210,6 +219,7 @@ internal static class Program
             }
             foreach (var plan in TaskPlanner.OverduePlans(now))
             {
+                if (Plans.Blocks(plan, now) != null) continue;   // mesai bitince başlar
                 using (var log = new RunLog("Zamanlama", null)) log.Write($"Kaçırılan görev planı başlatılıyor: {plan.Name}");
                 var psi = new ProcessStartInfo(AppPaths.ExePath, $"--run-plan {plan.Id}") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = AppPaths.BaseDir };
                 psi.Environment[RunLog.TriggerVariable] = "telafi";
@@ -363,6 +373,7 @@ internal static class Program
         // İş biterken gelen istek, kapatılmış iptal kaynağına denk gelebilir; süreç bu yüzden çökmemeli.
         void RequestStop() { try { cts.Cancel(); } catch (ObjectDisposedException) { } }
         ThreadPool.RegisterWaitForSingleObject(ev, (_, _) => RequestStop(), null, -1, true);
+        using var poll = Launcher.WatchStop("audit", 0, RequestStop);   // zamanlanmış denetim başka oturumdadır, olay oraya ulaşmaz
         var outcome = BackupAudit.RunAsync(deep, null, cts.Token).GetAwaiter().GetResult();
         if (outcome.Status == "corrupt") Alert("Yedek denetimi", outcome.Detail, "stored");
         return outcome.Status is "success" or "skipped" ? 0 : 1;
@@ -386,9 +397,7 @@ internal static class Program
         // İş biterken gelen istek, kapatılmış iptal kaynağına denk gelebilir; süreç bu yüzden çökmemeli.
         void RequestStop() { try { cts.Cancel(); } catch (ObjectDisposedException) { } }
         ThreadPool.RegisterWaitForSingleObject(ev, (_, _) => RequestStop(), null, -1, true);
-        var stopFile = Launcher.StopFile(kind, id);
-        TryDelete(stopFile);   // önceki çalışmadan kalmış istek bu çalışmayı durdurmasın
-        using var poll = new Timer(_ => { if (File.Exists(stopFile)) RequestStop(); }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+        using var poll = Launcher.WatchStop(kind, id, RequestStop);
         using var forced = cts.Token.Register(() => ForceStopLater(kind, id));
         try
         {
@@ -399,7 +408,7 @@ internal static class Program
                 if (outcome.Status == "ransomware") Alert(Db.GetJob(id)?.Name ?? id.ToString(), outcome.Detail, "ransom");
                 return outcome.Status is "success" or "warning" or "skipped" or "deferred" ? 0 : 1;
             }
-            if (kind == "plan") return PlanRunner.RunAsync(id, null, cts.Token).GetAwaiter().GetResult().Status is "success" or "warning" or "skipped" ? 0 : 1;
+            if (kind == "plan") return PlanRunner.RunAsync(id, null, cts.Token).GetAwaiter().GetResult().Status is "success" or "warning" or "skipped" or "deferred" ? 0 : 1;
             return MoveEngine.RunAsync(id, null, cts.Token).GetAwaiter().GetResult().Failed == 0 ? 0 : 1;
         }
         catch (Exception e)
@@ -407,7 +416,7 @@ internal static class Program
             new RunLog("Beklenmeyen hata", null).Write(e.ToString());
             return 2;
         }
-        finally { TryDelete(stopFile); }
+        finally { TryDelete(Launcher.StopFile(kind, id)); }
     }
 
     /// <summary>Durdurulan iş bu süre içinde bitmezse süreç zorla sonlandırılır.</summary>

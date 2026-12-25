@@ -62,7 +62,7 @@ public static class Preflight
 
     /// <summary>İşin verilen andan sonraki ilk çalışması 24 saat içindeyse zamanı, değilse null.</summary>
     public static DateTime? Upcoming(Job job, DateTime now) =>
-        TaskPlanner.LastDue(job.Schedule, now.AddDays(1)) is { } due && due > now ? due : null;
+        TaskPlanner.LastDue(Plans.ScheduleOf(job), now.AddDays(1)) is { } due && due > now ? due : null;
 
     private static List<Problem> OpenRecords() =>
         Problems.List(0, true).Where(p => p.Kind == "job" && p.Item.StartsWith(ItemPrefix, StringComparison.Ordinal)).ToList();
@@ -121,7 +121,7 @@ public static class Preflight
     private static HashSet<long> Finished(List<Job> all, List<Job> looked)
     {
         // Bakılan işler ile artık zamanlanmamış ya da silinmiş işlerin kayıtları kapanabilir; çalıştığı için atlananınki kalır.
-        var skipped = all.Where(j => j.Schedule.Type is "daily" or "weekly" && !looked.Contains(j)).Select(j => j.Id).ToHashSet();
+        var skipped = all.Where(j => Plans.ScheduleOf(j).Type is "daily" or "weekly" && !looked.Contains(j)).Select(j => j.Id).ToHashSet();
         return OpenRecords().Select(p => p.RefId).Concat(looked.Select(j => j.Id)).Where(id => !skipped.Contains(id)).ToHashSet();
     }
 
@@ -144,10 +144,12 @@ public static class Preflight
 
         if (times.Count > 0)
         {
-            if (!times.TryGetValue(TaskPlanner.JobTask(job.Id), out var task))
-                Add("Windows görevi", Problems.Error, "Windows Görev Zamanlayıcı'da bu işin görevi yok; iş saatinde başlamayacak. İşi Düzenle ile açıp kaydedin, görev yeniden kurulur.");
+            var plan = Plans.Starter(job);
+            var fix = plan == null ? "İşi Düzenle ile açıp kaydedin, görev yeniden kurulur." : $"İşi \"{plan.Name}\" görev planı başlatıyor; planı Düzenle ile açıp kaydedin, görev yeniden kurulur.";
+            if (!times.TryGetValue(plan == null ? TaskPlanner.JobTask(job.Id) : TaskPlanner.PlanTask(plan.Id), out var task))
+                Add("Windows görevi", Problems.Error, "Windows Görev Zamanlayıcı'da bu işin görevi yok; iş saatinde başlamayacak. " + fix);
             else if (task.Next == null)
-                Add("Windows görevi", Problems.Error, "Windows Görev Zamanlayıcı'daki görev devre dışı ya da sonraki çalışma saati yok; iş saatinde başlamayacak. İşi Düzenle ile açıp kaydedin, görev yeniden kurulur.");
+                Add("Windows görevi", Problems.Error, "Windows Görev Zamanlayıcı'daki görev devre dışı ya da sonraki çalışma saati yok; iş saatinde başlamayacak. " + fix);
         }
 
         if (job.Mode == "database")

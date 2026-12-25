@@ -140,6 +140,21 @@ public static class Plans
         return plan;
     }
 
+    /// <summary>Kendi zamanlaması olmayan işi kendiliğinden başlatan plan; yoksa null.</summary>
+    public static Plan? Starter(Job job) =>
+        job.Schedule.Type != "none" ? null : Db.Plans().FirstOrDefault(p => p.Schedule.Type != "none" && p.Steps.Any(s => s.Kind == "job" && s.RefId == job.Id));
+
+    /// <summary>İşi başlatan zamanlama: kendisininki, "Elle" ise onu çalıştıran planınki.</summary>
+    public static Schedule ScheduleOf(Job job) => Starter(job)?.Schedule ?? job.Schedule;
+
+    /// <summary>
+    /// Günlük ya da haftalık plan mesai saatinde kendiliğinden başlayamıyorsa başlayabileceği an. Plan bütün olarak bekler:
+    /// yalnızca ilk işi ertelenseydi ardındaki adımlar o gün hiç çalışmazdı. Sık çalışan planda adımlar tek tek ertelenir.
+    /// </summary>
+    public static DateTime? Blocks(Plan p, DateTime now) =>
+        TaskPlanner.LastDue(p.Schedule, now) != null && p.Steps.Any(s => s.Kind is "audit" or "checkdb" or "reorganize" or "rebuild" or "stats"
+            || (s.Kind == "job" && Db.GetJob(s.RefId) is { } j && WorkHours.Covers(j))) ? WorkHours.EndOf(WorkHours.Load(), now) : null;
+
     /// <summary>İşi ya da sunucu bağlantısını kullanan planların adları.</summary>
     public static List<string> Using(string kind, long id) =>
         Db.Plans().Where(p => p.Steps.Any(s => s.RefId == id && (s.Kind == kind || (kind == "job" && IsSql(s.Kind))))).Select(p => p.Name).ToList();
@@ -175,6 +190,13 @@ public static class PlanRunner
     public static async Task<BackupRunner.Outcome> RunAsync(long planId, Action<string>? ui, CancellationToken ct)
     {
         var plan = Db.GetPlan(planId) ?? throw new InvalidOperationException($"Plan bulunamadı: {planId}");
+        // Çalışma kaydı açılmaz: koruma görevi mesai bitince planı kaçırılmış sayıp başlatır.
+        if (!RunLog.ByUser && Plans.Blocks(plan, DateTime.Now) is { } until)
+        {
+            using var note = new RunLog("Zamanlama", null);
+            note.Write($"Görev planı mesai koruması nedeniyle {until:HH\\:mm} sonrasına ertelendi: {plan.Name}");
+            return new("deferred", "Mesai saatinde kendiliğinden başlatılmadı", 0);
+        }
         using var gate = RunGate.TryEnter($"plan-{planId}");
         if (gate == null) return new("skipped", "Zaten çalışıyor", 0);
         // Ucu silinmiş adıma giden ok planı kilitlemesin.
@@ -251,7 +273,8 @@ public static class PlanRunner
             var reported = false;   // işin hatası kendi günlüğünde ve Sorunlar'da zaten var; plan aynı hatayı ikinci kez açmaz
             try { result = await RunStepAsync(step, plan, item, report, log, ct); reported = step.Kind is "job" or "rule" or "audit" && result.Detail != NotStarted; }
             catch (Exception e) when (ct.IsCancellationRequested && e is OperationCanceledException or SqlException) { throw new OperationCanceledException(ct); }
-            catch (Exception e) when (e is not (OperationCanceledException or OutOfMemoryException))
+            catch (Exception e) when (e is not OutOfMemoryException)   // iptal istenmeden gelen zaman aşımı adımın hatasıdır, planı "iptal edildi" yapmaz
+           
             {
                 log.Trace(e);
                 result = new("failed", RunLog.Describe(e), 0);
@@ -325,6 +348,7 @@ public static class PlanRunner
         // Tam o anda zamanlayıcı başlattıysa bizimki "zaten çalışıyor" deyip çıkmıştır: süreni bekle.
         if (IsRunning(kind, id)) return await StartProcessAsync(kind, id, log, ct);
         if (process.ExitCode != 0) return new("failed", NotStarted, 0);
+        if (kind == "audit") return new("deferred", "Mesai saatinde olduğu için yedek denetimi başlatılmadı", 0);
         return kind == "rule" ? new("success", "Taşınacak yeni dosya yoktu", 0) : new("deferred", "İş mesai saatinde olduğu için ertelendi; mesai bitince kendiliğinden başlar.", 0);
     }
 }

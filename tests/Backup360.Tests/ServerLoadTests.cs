@@ -314,7 +314,7 @@ public class ServerLoadTests
         for (var i = 0; i < 100 && Db.LastRun("job", job.Id)?.Status is null or "running"; i++) await Task.Delay(200);
         Assert.Equal("success", Db.LastRun("job", job.Id)!.Status);
         Assert.False(WorkHours.IsDeferred(job.Id));
-        Assert.Contains("mesai bitince ertelenen yedeği başlatma", File.ReadAllText(RunLog.RunFile(Db.LastRun("job", job.Id)!.Id)));
+        Assert.Contains("mesai bitince ertelenen yedeği başlatma", RunSteps.ReadText(Db.LastRun("job", job.Id)!.Id));   // süreç günlüğü hâlâ açık tutuyor olabilir
         await Task.Delay(1000);   // çalışma klasörü kapanırken süreç bitsin
     }
 

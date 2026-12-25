@@ -107,7 +107,7 @@ public static class DiskSpace
     {
         measure ??= Measure;
         var result = new List<DiskForecast>();
-        var jobs = Db.Jobs().Where(j => j.Id != job.Id && j.Schedule.Type != "none").Prepend(job).ToList();
+        var jobs = Db.Jobs().Where(j => j.Id != job.Id && Plans.ScheduleOf(j).Type != "none").Prepend(job).ToList();
         foreach (var target in job.Targets)
         {
             if (Cloud.LocalRoot(target) is not { } path || measure(path) is not { } m) continue;
@@ -223,7 +223,7 @@ public static class DiskSpace
             if (f.DailyBytes <= 0 || !disks.TryGetValue(f.Root, out var d) || issues.Any(i => i.Level == Problems.Error && string.Equals(i.Root, f.Root, StringComparison.OrdinalIgnoreCase))) continue;
             // Yer açmak için eski yedek silinecekse yedek alınır: hata değil uyarı. Önceden her gün "yer yetmiyor" hatası çıkıyordu.
             var now = f.DaysLeft < 1 && !f.Covered;
-            if (!now && (job.Schedule.Type == "none" || !(f.DaysLeft < WarnDays) || said.Contains(f.Root))) continue;
+            if (!now && (Plans.ScheduleOf(job).Type == "none" || !(f.DaysLeft < WarnDays) || said.Contains(f.Root))) continue;
             said.Add(f.Root);
             issues.RemoveAll(i => string.Equals(i.Root, f.Root, StringComparison.OrdinalIgnoreCase));
             issues.Add(new DiskIssue(f.Root, string.Join(", ", d.Uses), f.Free, f.Total, d.Need, now ? Problems.Error : Problems.Warning,
