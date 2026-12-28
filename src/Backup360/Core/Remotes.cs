@@ -349,7 +349,7 @@ public sealed class LocalRemote(string root) : Remote
     {
         var full = Full(path);
         // Dosya zaten yerindeyse (kaynak ve hedef aynı yol) kendi üzerine kopyalanmaz.
-        if (string.Equals(Path.GetFullPath(local), Path.GetFullPath(full), StringComparison.OrdinalIgnoreCase)) return "";
+        if (IsSame(local, path)) return "";
         var folder = Path.GetDirectoryName(full)!;
         if (_made.TryAdd(folder, true)) Directory.CreateDirectory(folder);
         var size = new FileInfo(local).Length;
@@ -364,13 +364,7 @@ public sealed class LocalRemote(string root) : Remote
             {
                 File.Copy(local, temp, true);
                 if (durable) await Task.Run(() => AtomicFile.Flush(temp), ct);
-                try { File.Move(temp, full, true); }
-                catch (UnauthorizedAccessException) when (File.Exists(full))
-                {
-                    // Hedefteki eski kopya salt okunursa üzerine yazılamaz.
-                    File.SetAttributes(full, FileAttributes.Normal);
-                    File.Move(temp, full, true);
-                }
+                Replace(temp, full);
             }
             catch
             {
@@ -384,6 +378,23 @@ public sealed class LocalRemote(string root) : Remote
         await using var source = new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
         await Web.SaveAsync(source, full, progress, File.GetLastWriteTimeUtc(local), ct, md5, durable);
         return md5 == null ? "" : Convert.ToHexStringLower(md5.GetHashAndReset());
+    }
+
+    /// <summary>Yerel dosya zaten hedefteki dosyanın kendisi mi (geçici klasör ile hedef aynı klasörse).</summary>
+    public bool IsSame(string local, string path) => string.Equals(Path.GetFullPath(local), Path.GetFullPath(Full(path)), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Aynı klasördeki dosyanın adını tek adımda değiştirir; o adda dosya varsa yerine geçer.</summary>
+    public void Rename(string from, string to) => Replace(Full(from), Full(to));
+
+    private static void Replace(string temp, string full)
+    {
+        try { File.Move(temp, full, true); }
+        catch (UnauthorizedAccessException) when (File.Exists(full))
+        {
+            // Hedefteki eski kopya salt okunursa üzerine yazılamaz.
+            File.SetAttributes(full, FileAttributes.Normal);
+            File.Move(temp, full, true);
+        }
     }
 
     /// <summary>Bu boyuttan büyük dosyalar ilerleme gösterebilmek için akışla kopyalanır.</summary>

@@ -402,6 +402,18 @@ public class DriveApiTests
     }
 
     [Fact]
+    public async Task Copy_that_fails_the_check_does_not_stay_in_the_cloud()
+    {
+        using var s = new Sandbox();
+        using var google = new FakeGoogle();
+        await ConnectAsync();
+        var file = Path.Combine(s.Root, "Projeler_20261228-123000.zip");
+        File.WriteAllText(file, "içerik");
+        await Assert.ThrowsAnyAsync<IOException>(() => Cloud.UploadAsync(file, "Google", "Yedek", null, null, default, new string('0', 32)));
+        Assert.DoesNotContain(google.Paths(), p => p.Contains("Projeler_"));
+    }
+
+    [Fact]
     public async Task Interrupted_large_upload_continues_from_where_it_stopped_on_the_next_run()
     {
         using var s = new Sandbox();

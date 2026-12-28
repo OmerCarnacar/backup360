@@ -176,6 +176,49 @@ public class LocalOnlyTests
         Assert.Single(Directory.GetFiles(target));
     }
 
+    /// <summary>
+    /// Yeni kopya karşılaştırılırken başka bir dosyanın saklama kuralı çalışır: eski yedek durur, sağlam çıkınca silinir.
+    /// Bozuk çıkan kopya hedefte kalmaz; kalsaydı sonraki temizlik onu en yeni yedek sayıp sağlam eskisini silerdi.
+    /// </summary>
+    [Theory]
+    [InlineData(200_000)]
+    [InlineData(70 << 20)]
+    public async Task Old_backup_is_deleted_only_after_the_new_copy_is_proven_good(int size)
+    {
+        using var s = new Sandbox();
+        var folder = Directory.CreateDirectory(Path.Combine(s.Cloud2, "gunluk")).FullName;
+        var old = Path.Combine(folder, "Projeler_20261228-080000.zip");
+        File.WriteAllText(old, "sabahki sağlam yedek");
+        var file = Path.Combine(s.Root, "Projeler_20261228-123000.zip");
+        File.WriteAllBytes(file, System.Security.Cryptography.RandomNumberGenerator.GetBytes(size));
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-3));   // bekletilmiş yedek: süren kopya "eski yarım dosya" sayılıp silinmez
+        Task<int> Clean() => Cloud.ApplyRetentionAsync("nas", "gunluk", "zip", 0, 0, null, default, true);
+
+        var during = new List<int>();
+        void Check(int percent) { if (percent < 0) during.Add(Clean().GetAwaiter().GetResult()); }
+        await Assert.ThrowsAnyAsync<IOException>(() => Cloud.UploadAsync(file, "nas", "gunluk", null, null, default, new string('0', 32), Check));
+        Assert.Equal(0, await Clean());
+        Assert.Equal(new[] { old }, Directory.GetFiles(folder));
+
+        await Cloud.UploadAsync(file, "nas", "gunluk", null, null, default, null, Check);
+        Assert.Equal(new[] { 0, 0 }, during);
+        Assert.True(File.Exists(old));
+        Assert.Equal(1, await Clean());
+        Assert.Equal("Projeler_20261228-123000.zip", Path.GetFileName(Assert.Single(Directory.GetFiles(folder))));
+        Assert.Equal(BackupAudit.Md5Of(file), BackupAudit.Md5Of(Directory.GetFiles(folder)[0]));
+    }
+
+    [Fact]
+    public async Task Sync_does_not_send_a_copy_that_is_still_being_written()
+    {
+        using var s = new Sandbox();
+        var src = Directory.CreateDirectory(Path.Combine(s.Root, "yedekler")).FullName;
+        File.WriteAllText(Path.Combine(src, "a.zip"), "tamam");
+        File.WriteAllText(Path.Combine(src, "b.zip" + Web.Partial), "yarım");
+        await Cloud.SyncAsync(new SyncPair(src, "nas", "kopya"), false, "kopya", "x", Array.Empty<string>(), null, null, default);
+        Assert.Equal(new[] { "a.zip" }, Rel(Path.Combine(s.Cloud2, "kopya")));
+    }
+
     [Fact]
     public async Task Copy_on_disk_is_read_back_with_progress_and_can_be_canceled()
     {

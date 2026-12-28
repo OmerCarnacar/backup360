@@ -348,6 +348,8 @@ public static class Cloud
             catch (Exception e) when (prefix.Length > 0 && e is UnauthorizedAccessException or IOException) { return; }
             foreach (var entry in entries)
             {
+                // Bir yedek işinin o an yazdığı ya da karşılaştırdığı kopya henüz yedek değildir.
+                if (entry is FileInfo half && half.Name.EndsWith(Web.Partial, StringComparison.OrdinalIgnoreCase)) continue;
                 if (entry is FileInfo file) list.Add(new SourceFile(prefix + file.Name, file.Length, file.LastWriteTimeUtc, file.FullName));
                 // Bağlantı noktaları (junction) izlenmez; sonsuz döngüye girebilir.
                 else if (entry is DirectoryInfo sub && !sub.Attributes.HasFlag(FileAttributes.ReparsePoint)) Walk(sub, prefix + sub.Name + "/", list, workRoot, ct);
@@ -570,29 +572,55 @@ public static class Cloud
         var meter = new Meter(stats) { Total = size, FilesTotal = 1 };
         var progress = meter.Track(name, size);
         var disk = r as LocalRemote;
-        // Diske kopyalarken okunan verinin parmak izi aynı anda hesaplanır; önceden dosya bunun için bir kez daha okunuyordu.
-        await RetryAsync(async () =>
+        // Diskteki kopya geri okunup karşılaştırılana kadar geçici adla durur. Önceden son adını kopyalama biter bitmez alıyordu:
+        // aynı anda biten başka bir dosyanın saklama kuralı onu "en yeni yedek" sayıp eskisini karşılaştırma bitmeden siliyor,
+        // bozuk çıkan kopya da hedefte en yeni yedek gibi kalıyordu.
+        var landing = disk == null || disk.IsSame(localFile, path) ? path : path + Web.Partial;
+        var key = LandingKey(target, path);
+        Landing[key] = true;
+        var broken = false;
+        try
         {
-            if (disk == null) await r.UploadAsync(localFile, path, progress, ct);
-            else if (await disk.CopyInAsync(localFile, path, progress, md5 == null, true, ct) is { Length: > 0 } copied) md5 = copied;
-        }, ct, ArchiveWaits, log);
-        meter.Done(name, size);
-        md5 ??= await Task.Run(() => BackupAudit.Md5Of(localFile, null, ct), ct);
+            // Diske kopyalarken okunan verinin parmak izi aynı anda hesaplanır; önceden dosya bunun için bir kez daha okunuyordu.
+            await RetryAsync(async () =>
+            {
+                if (disk == null) await r.UploadAsync(localFile, path, progress, ct);
+                else if (await disk.CopyInAsync(localFile, landing, progress, md5 == null, true, ct) is { Length: > 0 } copied) md5 = copied;
+            }, ct, ArchiveWaits, log);
+            meter.Done(name, size);
+            md5 ??= await Task.Run(() => BackupAudit.Md5Of(localFile, null, ct), ct);
 
-        RemoteItem? info = null;
-        await RetryAsync(async () => info = await r.StatAsync(path, disk == null, ct), ct);
-        if (info == null || info.Size != size) throw new IOException("yüklenen dosya doğrulanamadı: hedefteki boyut farklı.");
-        var stored = info.Md5;
-        if (disk != null)
-        {
-            checking?.Invoke(-1);
-            stored = await disk.Md5Async(path, checking, ct);
+            RemoteItem? info = null;
+            await RetryAsync(async () => info = await r.StatAsync(landing, disk == null, ct), ct);
+            broken = info != null && info.Size != size;
+            if (info == null || broken) throw new IOException("yüklenen dosya doğrulanamadı: hedefteki boyut farklı.");
+            var stored = info.Md5;
+            if (disk != null)
+            {
+                checking?.Invoke(-1);
+                stored = await disk.Md5Async(landing, checking, ct);
+            }
+            broken = stored.Length > 0 && !string.Equals(stored, md5, StringComparison.OrdinalIgnoreCase);
+            if (broken) throw new IOException("yüklenen dosya doğrulanamadı: hedefteki parmak izi farklı.");
+            if (landing != path) await RetryAsync(() => { disk!.Rename(landing, path); return Task.CompletedTask; }, ct);
+            log?.Invoke($"  Yeni: {name}");
+            return md5;
         }
-        if (stored.Length > 0 && !string.Equals(stored, md5, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("yüklenen dosya doğrulanamadı: hedefteki parmak izi farklı.");
-        log?.Invoke($"  Yeni: {name}");
-        return md5;
+        catch
+        {
+            // Doğrulanmamış kopya hedefte kalmaz: sonraki temizlik onu en yeni yedek sayardı.
+            if (landing != path || (disk == null && broken))
+                try { await r.DeleteAsync(landing, false, CancellationToken.None); }
+                catch (Exception e) when (e is not OutOfMemoryException) { }
+            throw;
+        }
+        finally { Landing.TryRemove(key, out _); }
     }, ct);
+
+    /// <summary>Gönderilmekte olan, henüz karşılaştırılmamış yedekler: saklama kuralı bunları ne yeni yedek sayar ne siler.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> Landing = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string LandingKey(string target, string path) => target + "|" + Remote.Clean(path);
 
     /// <summary>Diskteki ya da ağ klasöründeki yedeğin parmak izi; okunamazsa boş döner. Diğer hedeflerde boştur.</summary>
     public static Task<string> LocalMd5Async(string target, string path, CancellationToken ct) => UseAsync(target, async r =>
@@ -738,13 +766,14 @@ public static class Cloud
         {
             var all = await r.ListTreeAsync(folder, false, ct);
             // Elektrik kesilince ya da süreç zorla kapanınca yarım kalan kopyalar hiçbir yedeğe ait değildir ve diski doldurur.
-            foreach (var half in all.Where(i => !i.IsDir && i.Path.EndsWith(Web.Partial, StringComparison.OrdinalIgnoreCase) && i.Modified < DateTime.UtcNow - PartialAge))
+            foreach (var half in all.Where(i => !i.IsDir && i.Path.EndsWith(Web.Partial, StringComparison.OrdinalIgnoreCase) && i.Modified < DateTime.UtcNow - PartialAge
+                         && !Landing.ContainsKey(LandingKey(target, Remote.Join(folder, i.Path[..^Web.Partial.Length])))))
             {
                 try { await r.DeleteAsync(Remote.Join(folder, half.Path), false, ct); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
                 log?.Invoke($"  yarım kalmış kopya silindi: {target}:{Remote.Join(folder, half.Path)} ({half.Size / 1073741824.0:0.##} GB)");
             }
-            var sizes = all.Where(i => !i.IsDir).GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Size, StringComparer.OrdinalIgnoreCase);
+            var sizes = all.Where(i => !i.IsDir && !Landing.ContainsKey(LandingKey(target, Remote.Join(folder, i.Path)))).GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Size, StringComparer.OrdinalIgnoreCase);
             var fulls = itemSuffix == LogSuffix ? NewestFulls(sizes.Keys) : null;
             var old = Expired(sizes.Keys, extension, keep, keepDays, DateTime.Now, onePerDay, itemSuffix, fulls, onlyDay);
             if (fulls != null && Expired(sizes.Keys, extension, keep, keepDays, DateTime.Now, onePerDay, itemSuffix).Count - old.Count is > 0 and var held)
