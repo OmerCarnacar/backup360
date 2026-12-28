@@ -1,3 +1,10 @@
+## 2026.12.28.1354
+
+### Düzeltildi
+- Eski yedek, ancak yenisi hedeften geri okunup karşılaştırıldıktan sonra silinir; önceden aynı anda biten başka bir dosya, karşılaştırma sürerken eskisini silebiliyordu
+- Karşılaştırmada bozuk çıkan kopya hedefte kalmaz; önceden en yeni yedek sayılıp sağlam eskisinin silinmesine yol açabilirdi
+- Klasör eşitleme, bir yedek işinin o an yazdığı yarım kopyayı göndermez
+
 ## 2026.12.25.1432
 
 ### Düzeltildi
