@@ -1,3 +1,12 @@
+## 2026.12.29.0847
+
+### Eklendi
+- SQL Server tam yedeği sistem veritabanlarını (master, model, msdb) da alır: oturumlar, sunucu ayarları ve SQL Agent işleri bunlardadır. Mevcut işlerde de kendiliğinden açıktır; işin Veritabanı sekmesinden kapatılabilir. Fark ve log işleri değişmez
+- Çalışma günlüğü, sistem veritabanlarının hangi sunucudan alındığını yazar. Always On bu veritabanlarını eşitlemez; her sunucu için ayrı iş gerekir
+
+### Düzeltildi
+- Geri yükleme sınavı ve yeni adla geri yükleme, sağlam master yedeğini "bozuk" saymaz: master kopyasında her zaman hata veren DBCC CHECKDB orada çalıştırılmaz, yedek geri yüklenerek sınanır
+
 ## 2026.12.29.0831
 
 ### Değişti
