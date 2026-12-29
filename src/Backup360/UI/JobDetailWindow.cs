@@ -553,7 +553,8 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         if (j.Mode == "database")
         {
             rows.Add(("Sunucu", j.DbServer + (j.DbPort > 0 ? $", {j.DbPort}" : "")));
-            rows.Add(("Veritabanları", j.DbAll ? "Tüm kullanıcı veritabanları" : string.Join(", ", j.DbNames)));
+            rows.Add(("Veritabanları", (j.DbAll ? "Tüm kullanıcı veritabanları" : string.Join(", ", j.DbNames)) +
+                (j.DbEngine == "mssql" && j.DbType == "full" && j.DbSystem ? " + sistem (master, model, msdb)" : "")));
             rows.Add(("Yedek türü", j.DbType switch { "diff" => "Fark (Differential)", "log" => "Günlük (Log)", _ => "Tam (Full)" } + (j.DbCopyOnly ? ", COPY_ONLY" : "")));
             rows.Add(("Geri yükleme sınavı", j.DbRestoreTest ? "Açık (geri yükleyip DBCC CHECKDB)" : "Kapalı (CHECKSUM ve RESTORE VERIFYONLY yapılır)"));
             if (j.DbBackupDir.Length > 0) rows.Add(("SQL yedek klasörü", j.DbBackupDir));

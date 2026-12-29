@@ -88,6 +88,7 @@ public partial class JobEditorWindow
         foreach (var n in job.DbNames) AddDb(n, true);
         DbType.SelectedIndex = Math.Max(0, Array.IndexOf(DbTypes, job.DbType));
         DbCopyOnly.IsChecked = job.DbCopyOnly;
+        DbSystem.IsChecked = job.DbSystem;
         DbRestoreTest.IsChecked = job.DbRestoreTest;
         DbDir.Text = job.DbBackupDir;
         DbAg.SelectedIndex = job.DbAgPolicy == "current" ? 1 : 0;
@@ -241,7 +242,7 @@ public partial class JobEditorWindow
         RawSql.Visibility = db && mssql ? Visibility.Visible : Visibility.Collapsed;
         RawSql.IsEnabled = db && mssql && UsePassword.IsChecked != true;
         SqlOptions.Visibility = mssql ? Visibility.Visible : Visibility.Collapsed;
-        DbCopyOnly.IsEnabled = DbRestoreTest.IsEnabled = DbType.SelectedIndex == 0;
+        DbCopyOnly.IsEnabled = DbSystem.IsEnabled = DbRestoreTest.IsEnabled = DbType.SelectedIndex == 0;
     }
 
     private void PickLocal_Click(object sender, RoutedEventArgs e)
@@ -427,6 +428,7 @@ public partial class JobEditorWindow
             _job.DbNames = DbList.Children.OfType<CheckBox>().Where(c => c.IsChecked == true).Select(c => (string)c.Tag).ToList();
             _job.DbType = DbTypes[Math.Max(0, DbType.SelectedIndex)];
             _job.DbCopyOnly = DbCopyOnly.IsChecked == true;
+            _job.DbSystem = DbSystem.IsChecked == true;
             _job.DbRestoreTest = DbRestoreTest.IsChecked == true;
             _job.DbBackupDir = DbDir.Text.Trim();
             _job.DbAgPolicy = DbAg.SelectedIndex == 1 ? "current" : "preferred";

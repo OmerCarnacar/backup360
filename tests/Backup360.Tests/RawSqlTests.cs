@@ -35,7 +35,7 @@ public class RawSqlTests
             await Sql("CREATE TABLE t(id int); INSERT t VALUES (1)", name);
             await body(s, name, (title, type) => new Job
             {
-                Name = title, FolderName = "Gece", Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbAll = false, DbNames = new() { name }, DbBackupDir = bak,
+                Name = title, FolderName = "Gece", Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbAll = false, DbSystem = false, DbNames = new() { name }, DbBackupDir = bak,
                 DbType = type, DbCopyOnly = false, Formats = new() { "7z" }, Targets = new() { "nas" }, RawSql = true,
             });
             Assert.Empty(Files(bak, "*.bak"));

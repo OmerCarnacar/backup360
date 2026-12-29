@@ -205,8 +205,9 @@ public static class RestoreEngine
                 var files = new List<string>();
                 foreach (var point in chain) files.Add(await ExtractDumpAsync(point, root, log, percent, ct));
                 log("SQL Server geri yükleniyor...");
-                await MsSql.RestoreAsNewAsync(job, files, newName, percent, ct);
-                log("DBCC CHECKDB temiz.");
+                log(await MsSql.RestoreAsNewAsync(job, files, newName, percent, ct)
+                    ? "DBCC CHECKDB temiz."
+                    : "Geri yüklendi. master'ın kopyasında DBCC CHECKDB çalıştırılmaz: yedek sağlam olsa da hata verir.");
             }
             finally { Paths.TryDeleteTree(root); }
             return;

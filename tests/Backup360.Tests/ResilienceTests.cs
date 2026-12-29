@@ -149,7 +149,7 @@ public class ResilienceTests
             await Sql("CREATE TABLE t(id int); INSERT t VALUES (1)", name);
             Job Make(string title, string type) => new()
             {
-                Name = title, Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbAll = false, DbNames = new() { name }, DbBackupDir = bak,
+                Name = title, Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbAll = false, DbSystem = false, DbNames = new() { name }, DbBackupDir = bak,
                 DbType = type, DbCopyOnly = false, Formats = new() { "7z" }, Targets = new() { "nas" },
             };
             var full = Make("Gece", "full");
@@ -211,7 +211,7 @@ public class ResilienceTests
             await Sql("CREATE TABLE t(id int); INSERT t VALUES (1)", name);
             Job Make(string title, string type) => new()
             {
-                Name = title, Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbAll = false, DbNames = new() { name }, DbBackupDir = bak,
+                Name = title, Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbAll = false, DbSystem = false, DbNames = new() { name }, DbBackupDir = bak,
                 DbType = type, DbCopyOnly = false, Formats = new() { "7z" }, Targets = new() { "nas" },
             };
             var full = Make("Gece", "full");
@@ -259,7 +259,7 @@ public class ResilienceTests
             await Sql("CREATE TABLE t(id int); INSERT t VALUES (1)", name);
             Job Make(string title, string type, string target) => new()
             {
-                Name = title, Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbAll = false, DbNames = new() { name }, DbBackupDir = bak,
+                Name = title, Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbAll = false, DbSystem = false, DbNames = new() { name }, DbBackupDir = bak,
                 DbType = type, DbCopyOnly = false, Formats = new() { "7z" }, Targets = new() { target },
             };
             var full = Make("Gece", "full", "nas");

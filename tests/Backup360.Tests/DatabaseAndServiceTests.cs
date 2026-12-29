@@ -73,7 +73,7 @@ public class DatabaseTests
     }
 
     private static Job DbJob(string name, string engine) =>
-        new() { Name = name, Mode = "database", DbEngine = engine, Formats = new() { "7z" }, Targets = new() { "gdrive" }, DbAll = false };
+        new() { Name = name, Mode = "database", DbEngine = engine, Formats = new() { "7z" }, Targets = new() { "gdrive" }, DbAll = false, DbSystem = false };
 
     private static async Task Drop(string name) =>
         await Sql($"IF DB_ID('{name}') IS NOT NULL BEGIN ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{name}] END");
@@ -121,6 +121,64 @@ public class DatabaseTests
         finally
         {
             await Drop(restored);
+            await Drop(name);
+        }
+    }
+
+    [Fact]
+    public void System_databases_are_part_of_every_full_backup_only()
+    {
+        var all = new[] { "Arsiv", "master", "model", "msdb", "Stok" }.Select(n => new DbInfo(n, "ONLINE", "SIMPLE", false, null, null, null, true)).ToList();
+        string Names(Job j) => string.Join(",", MsSql.SelectForBackup(j, all).Select(d => d.Name).Order(StringComparer.Ordinal));
+
+        // Bu ayar yokken kaydedilmiş iş de sistem veritabanlarını alır.
+        var old = System.Text.Json.JsonSerializer.Deserialize<Job>("""{"Name":"Gece","Mode":"database","DbEngine":"mssql"}""")!;
+        Assert.Equal("Arsiv,Stok,master,model,msdb", Names(old));
+        var picked = new Job { DbAll = false, DbNames = new() { "Stok", "msdb" } };
+        Assert.Equal("Stok,master,model,msdb", Names(picked));
+        Assert.True(MsSql.IsAddedSystem(picked, "master"));
+        Assert.False(MsSql.IsAddedSystem(picked, "msdb"));   // kullanıcının seçtiği işin kendi kurallarıyla alınır
+
+        foreach (var type in new[] { "diff", "log" }) Assert.Equal("Arsiv,Stok", Names(new Job { DbType = type }));
+        Assert.Equal("Arsiv,Stok", Names(new Job { DbSystem = false }));
+        // Dizin bakımı gibi SQL görevlerinin "bütün veritabanları" seçimi değişmez.
+        Assert.Equal(2, MsSql.Select(new Job(), all).Count());
+    }
+
+    [Fact]
+    public async Task Full_backup_takes_verifies_and_restores_system_databases()
+    {
+        using var s = new Sandbox();
+        var name = "b360_" + Guid.NewGuid().ToString("N")[..8];
+        var copies = new[] { "master", "model", "msdb" }.ToDictionary(d => d, d => $"{name}_{d}");
+        var bak = Directory.CreateDirectory(Path.Combine(s.Root, "bak")).FullName;
+        var files = Directory.CreateDirectory(Path.Combine(s.Root, "mdf")).FullName;
+        await Sql($"CREATE DATABASE [{name}] ON (NAME=d, FILENAME='{files}\\{name}.mdf') LOG ON (NAME=l, FILENAME='{files}\\{name}.ldf')");
+        try
+        {
+            var job = DbJob("Gece", "mssql");
+            job.DbServer = LocalDb;
+            job.DbNames = new() { name };
+            job.DbBackupDir = bak;
+            job.DbSystem = true;
+            job.DbCopyOnly = false;
+            job.DbRestoreTest = true;   // sağlam master yedeği "bozuk" sayılmamalı
+            Db.Save(job);
+            var r = await BackupRunner.RunAsync(job.Id, null, default);
+            Assert.True(r.Status == "success", r.Detail);
+
+            var points = await RestoreCatalog.ListAsync(job, default);
+            Assert.Equal(new[] { name + "_FULL", "master_FULL", "model_FULL", "msdb_FULL" }.Order(), points.Select(p => p.Item).Order());
+            foreach (var (source, copy) in copies)
+            {
+                await RestoreEngine.RestoreDatabaseAsync(points.Single(p => p.Item == source + "_FULL"), points, copy, _ => { }, null, default);
+                Assert.Equal(1, await Count($"SELECT COUNT(*) FROM sys.databases WHERE name='{copy}' AND state=0", "master"));
+            }
+            Assert.Equal(0, await TempDatabases());
+        }
+        finally
+        {
+            foreach (var copy in copies.Values) await Drop(copy);
             await Drop(name);
         }
     }

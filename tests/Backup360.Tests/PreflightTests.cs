@@ -115,7 +115,7 @@ public class PreflightTests
         using var s = new Sandbox();
         var job = new Job
         {
-            Name = "Gece SQL", Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbAll = false, DbNames = new() { "b360_yok" }, DbType = "full",
+            Name = "Gece SQL", Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbAll = false, DbSystem = false, DbNames = new() { "b360_yok" }, DbType = "full",
             DbBackupDir = s.Cloud2, Targets = new() { "gdrive" }, Schedule = new Schedule { Type = "daily", Time = "01:00" },
         };
         Db.Save(job);

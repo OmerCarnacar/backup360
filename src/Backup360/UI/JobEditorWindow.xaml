@@ -177,6 +177,7 @@
                                 <StackPanel Margin="0,0,18,0"><TextBlock Text="Yedek türü" Style="{StaticResource FieldLabel}" Margin="0,0,0,5" /><ComboBox x:Name="DbType" Width="200" SelectionChanged="AnySelection"><ComboBoxItem Content="Tam (Full)" /><ComboBoxItem Content="Fark (Differential)" /><ComboBoxItem Content="Günlük (Log)" /></ComboBox></StackPanel>
                                 <CheckBox x:Name="DbCopyOnly" Content="Tam yedek COPY__ONLY olsun (mevcut yedek planınızı bozmaz)" VerticalAlignment="Bottom" Margin="0,0,0,4" />
                             </StackPanel>
+                            <CheckBox x:Name="DbSystem" Content="Sistem veritabanlarını da al: master, model, msdb (tam yedekte)" Margin="0,10,0,0" />
                             <CheckBox x:Name="DbRestoreTest" Margin="0,10,0,0">
                                 <TextBlock Text="Ayrıca geri yükleyerek sına ve DBCC CHECKDB çalıştır (ağır: süre ve geçici olarak veritabanı kadar disk alanı gerekir)" TextWrapping="Wrap" />
                             </CheckBox>

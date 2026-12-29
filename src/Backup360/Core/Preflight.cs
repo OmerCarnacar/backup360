@@ -204,7 +204,7 @@ public static class Preflight
             SqlPatience.TryAsync(read, what, waits ?? new[] { TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(60) }, _ => { }, ct);
 
         var all = await Patient("veritabanı listesi", () => MsSql.ListAsync(job, ct));
-        var chosen = MsSql.Select(job, all).ToList();
+        var chosen = MsSql.SelectForBackup(job, all).ToList();
         if (!job.DbAll)
             foreach (var missing in job.DbNames.Where(n => !all.Any(d => string.Equals(d.Name, n, StringComparison.OrdinalIgnoreCase))))
                 add(missing, Problems.Error, $"{missing}: veritabanı sunucuda bulunamadı; silinmiş ya da adı değişmiş olabilir.");
@@ -235,7 +235,7 @@ public static class Preflight
         catch (SqlException) { }
         foreach (var db in run)
         {
-            if (LogIssue(db.Name, logs.GetValueOrDefault(db.Name), job.DbType) is { } issue)
+            if (LogIssue(db.Name, logs.GetValueOrDefault(db.Name), job.DbType) is { } issue && (issue.Fail || !MsSql.IsAddedSystem(job, db.Name)))
                 add(db.Name + " logu", issue.Fail ? Problems.Error : Problems.Warning, issue.Message);
         }
     }

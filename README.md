@@ -29,7 +29,7 @@ _Tüm arşiv formatları · SQL Server, Always On, MySQL, PostgreSQL, Firebird, 
 | | |
 |---|---|
 | 🗜️ **Tüm arşiv formatları** | 7z, zip, rar, tar, tar.gz, tar.bz2, tar.xz, tar.zst, wim. Aynı anda birden çok format seçilebilir. Varsayılan seviye en yüksektir. |
-| 🛢️ **Veritabanı yedeği** | SQL Server (Full, Differential, Log), MySQL/MariaDB, PostgreSQL, Firebird ve SQLite. Her yedek doğrulanır, sıkıştırılır ve gönderilir. |
+| 🛢️ **Veritabanı yedeği** | SQL Server (Full, Differential, Log), MySQL/MariaDB, PostgreSQL, Firebird ve SQLite. SQL Server tam yedeğine `master`, `model` ve `msdb` de girer. Her yedek doğrulanır, sıkıştırılır ve gönderilir. |
 | 🧪 **Geri yükleme sınavı** | SQL Server, PostgreSQL ve Firebird yedekleri geçici veritabanına geri yüklenerek sınanır; SQL Server'da `DBCC CHECKDB` çalışır. |
 | ⚠️ **Sorunlar** | Hatalar, uyarılar, yedeklenemeyen dosyalar ve buluta aktarılamayan öğeler gün gün listelenir; düzelince kayıt kendiliğinden kapanır. |
 | 💾 **Yerel yedek veya bulut** | İş yalnızca yerel klasöre, yalnızca buluta veya ikisine birden yedekleyebilir. Yarıda kalan Google Drive gönderimi kaldığı yerden sürer. |
@@ -71,7 +71,7 @@ Kurulum istemiyorsanız `Backup360-Portable-….zip` dosyasını açıp `Backup3
 - **Silinen yedekler:** Google Drive'da saklama kuralıyla silinen yedekler çöp kutusuna gider ve 30 gün geri alınabilir.
 - **Eşitleme farkı dosya düzeyindedir:** Değişen dosyanın tamamı yeniden kopyalanır.
 - **SQL Server yedek klasörü:** SQL Server servis hesabının yazabildiği, uygulamanın da okuyabildiği bir klasör olmalıdır. Uzak sunucuda ortak bir ağ yolu (UNC) kullanın.
-- **Always On:** Tercih edilen replikaya göre yedek almak için işi her replikada kurun. İkincil replikada Differential yedek alınamaz; SQL Server bunu desteklemez.
+- **Always On:** Tercih edilen replikaya göre yedek almak için işi her replikada kurun. İkincil replikada Differential yedek alınamaz; SQL Server bunu desteklemez. Sistem veritabanları (`master`, `model`, `msdb`) her sunucuda ayrıdır ve yalnızca bağlanılan sunucununki alınır.
 - **Yedek zinciri:** Log yedekleri günlük zincirini etkiler. Başka bir yedekleme aracı kullanıyorsanız yalnızca COPY_ONLY tam yedek alın.
 - **MySQL/MariaDB, PostgreSQL, Firebird:** Bilgisayarda sırasıyla `mysqldump`, `pg_dump` ve `gbak` istemci araçları kurulu olmalıdır.
 - **Fidye yazılımı koruması:** Her yedekten önce ve varsayılan olarak 15 dakikada bir çalışır; saldırıyı engellemez, sağlam yedeklerin üzerine yazılmasını önler. Ek güvence için değiştirilemez (Object Lock) veya çevrimdışı bir kopya tutun.

@@ -149,7 +149,7 @@ public class RestoreTests
         try
         {
             await Sql("CREATE TABLE t(id int); INSERT t VALUES (1),(2)", name);
-            var job = new Job { Name = "Zincir", Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbNames = new() { name }, DbAll = false, DbBackupDir = bak, DbCopyOnly = false, Formats = new() { "7z" }, Targets = new() { "gdrive" } };
+            var job = new Job { Name = "Zincir", Mode = "database", DbEngine = "mssql", DbServer = LocalDb, DbNames = new() { name }, DbAll = false, DbSystem = false, DbBackupDir = bak, DbCopyOnly = false, Formats = new() { "7z" }, Targets = new() { "gdrive" } };
             Db.Save(job);
             Assert.Equal("success", (await BackupRunner.RunAsync(job.Id, null, default)).Status);
             await Sql("INSERT t VALUES (3)", name);

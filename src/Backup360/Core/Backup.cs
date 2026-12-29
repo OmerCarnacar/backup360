@@ -1272,7 +1272,7 @@ public static class BackupRunner
                 Task<T> Patient<T>(string what, Func<Task<T>> read) =>
                     SqlPatience.TryAsync(read, what, SqlPatience.Waits(job), log.Write, ct, () => SqlPatience.LogActivityAsync(job, log.Write, ct));
                 var all = await Patient("veritabanı listesi", () => MsSql.ListAsync(job, ct));
-                var chosen = MsSql.Select(job, all).ToList();
+                var chosen = MsSql.SelectForBackup(job, all).ToList();
                 var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
                 try
                 {
@@ -1281,6 +1281,13 @@ public static class BackupRunner
                     if (chosen.Count > 1) log.Write($"  Sıra büyükten küçüğe: {string.Join(", ", chosen.Take(3).Select(d => $"{d.Name} ({sizes.GetValueOrDefault(d.Name) / 1073741824.0:0.#} GB)"))}{(chosen.Count > 3 ? " ..." : "")}");
                 }
                 catch (Microsoft.Data.SqlClient.SqlException e) { log.Write("  not: veritabanı boyutları okunamadı, ad sırasıyla yedekleniyor: " + e.Message); }
+                if (chosen.Where(d => MsSql.IsAddedSystem(job, d.Name)).Select(d => d.Name).ToList() is { Count: > 0 } system)
+                {
+                    var server = job.DbServer;
+                    try { server = await MsSql.ServerNameAsync(job, ct); }
+                    catch (Microsoft.Data.SqlClient.SqlException) { }
+                    log.Write($"  Sistem veritabanları da yedekleniyor: {string.Join(", ", system)} (sunucu: {server}).");
+                }
                 if (!job.DbAll)
                     foreach (var missing in job.DbNames.Where(n => !all.Any(d => string.Equals(d.Name, n, StringComparison.OrdinalIgnoreCase))))
                         preErrors.Add($"{missing}: veritabanı sunucuda bulunamadı");
@@ -1334,8 +1341,10 @@ public static class BackupRunner
                             preErrors.Add($"{db.Name}: {logIssue.Message}");
                             continue;
                         }
-                        log.Write($"  uyarı: {db.Name} {logIssue.Message}");
-                        warnings = true;
+                        // Sistem veritabanının logu küçüktür ve log yedeği önerilmez; her gece uyarı verilmez.
+                        var minor = MsSql.IsAddedSystem(job, db.Name);
+                        log.Write($"  {(minor ? "not" : "uyarı")}: {db.Name} {logIssue.Message}");
+                        if (!minor) warnings = true;
                     }
                     if (db.InAg) log.Write($"  {db.Name}: Always On {db.AgName}, rol {db.Role}" + (decision.CopyOnly ? ", COPY_ONLY" : ""));
                     plan.Add((name, async () =>
@@ -1356,7 +1365,7 @@ public static class BackupRunner
                                         log.Write($"  not: {target} hedefinde süresi dolan yedekler önceden silinemedi: {e.Message}");
                                     }
                                 }
-                            await MsSql.BackupAsync(job, db, job.DbType, decision.CopyOnly, path, progress.Percent, ct, compress);
+                            await MsSql.BackupAsync(job, db, job.DbType, decision.CopyOnly || MsSql.IsAddedSystem(job, db.Name), path, progress.Percent, ct, compress);
                             taken = true;
                             if (job.LowImpact && db.Role == "SECONDARY" && await ReportRedoAsync(job, db.Name, log, ct)) restoreSkipped = true;
                             progress.Stage("sqlverify", db.Name);
@@ -1379,8 +1388,9 @@ public static class BackupRunner
                                 log.Write($"[{db.Name}] geri yükleme sınavı ve DBCC CHECKDB...");
                                 try
                                 {
-                                    await MsSql.RestoreTestAsync(job, path, progress.Percent, ct);
-                                    log.Write($"[{db.Name}] geri yükleme ve CHECKDB temiz.");
+                                    log.Write(await MsSql.RestoreTestAsync(job, path, progress.Percent, ct)
+                                        ? $"[{db.Name}] geri yükleme ve CHECKDB temiz."
+                                        : $"[{db.Name}] geri yükleme temiz (master'ın kopyasında CHECKDB çalıştırılmaz: yedek sağlam olsa da hata verir).");
                                 }
                                 catch (Microsoft.Data.SqlClient.SqlException e) when (!BackupHealth.IsCorruption(e))
                                 {

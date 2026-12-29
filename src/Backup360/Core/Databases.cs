@@ -360,6 +360,37 @@ public static class MsSql
     public static IEnumerable<DbInfo> Select(Job j, List<DbInfo> all) =>
         j.DbAll ? all.Where(d => !SystemDbs.Contains(d.Name, StringComparer.OrdinalIgnoreCase)) : all.Where(d => j.DbNames.Contains(d.Name, StringComparer.OrdinalIgnoreCase));
 
+    /// <summary>Yedek işinin veritabanları: seçilenler ve tam yedekte, işte kapatılmadıysa, sistem veritabanları.</summary>
+    public static IEnumerable<DbInfo> SelectForBackup(Job j, List<DbInfo> all)
+    {
+        var chosen = Select(j, all).ToList();
+        return j.DbSystem && j.DbType == "full" ? chosen.Concat(all.Where(d => IsAddedSystem(j, d.Name))) : chosen;
+    }
+
+    /// <summary>Kullanıcının tek tek seçmediği, işin kendiliğinden eklediği sistem veritabanı mı?</summary>
+    public static bool IsAddedSystem(Job j, string name) =>
+        SystemDbs.Contains(name, StringComparer.OrdinalIgnoreCase) && (j.DbAll || !j.DbNames.Contains(name, StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>Bağlanılan sunucunun adı. Sistem veritabanları sunucuya özeldir; dinleyici adresi hangi sunucu olduğunu söylemez.</summary>
+    public static async Task<string> ServerNameAsync(Job j, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(j, ct);
+        await using var cmd = new SqlCommand("SELECT CAST(SERVERPROPERTY('ServerName') AS nvarchar(256))", c);
+        return await cmd.ExecuteScalarAsync(ct) as string ?? j.DbServer;
+    }
+
+    /// <summary>
+    /// Yedek master veritabanının mı? Başka adla geri yüklenen master'da DBCC CHECKDB, yedek sağlam olsa da hata verir
+    /// (sunucuya ait kayıtlar yeni kopyayla eşleşmez); bu yüzden orada çalıştırılmaz. Sayfalar geri yüklemede CHECKSUM ile sınanır.
+    /// </summary>
+    private static async Task<bool> IsMasterAsync(SqlConnection c, string path, CancellationToken ct)
+    {
+        await using var header = new SqlCommand("RESTORE HEADERONLY FROM DISK = @p", c) { CommandTimeout = 0 };
+        header.Parameters.AddWithValue("@p", path);
+        await using var r = await header.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) && string.Equals(r["DatabaseName"] as string, "master", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Saldırılarda sık kullanılan zayıf SQL Server ayarlarını bildirir; hiçbir ayarı değiştirmez.</summary>
     public static async Task<List<string>> SecurityNotesAsync(Job j, CancellationToken ct)
     {
@@ -490,9 +521,10 @@ public static class MsSql
 
     /// <summary>
     /// Yedeğin gerçekten açıldığını kanıtlar: geçici veritabanına geri yükler, DBCC CHECKDB çalıştırır ve siler.
+    /// CHECKDB çalıştıysa true; master yedeğinde çalıştırılmaz.
     /// Üretim veritabanına dokunmaz; geçici olarak veritabanı kadar disk alanı kullanır.
     /// </summary>
-    public static async Task RestoreTestAsync(Job j, string path, Action<int>? percent, CancellationToken ct)
+    public static async Task<bool> RestoreTestAsync(Job j, string path, Action<int>? percent, CancellationToken ct)
     {
         var temp = "Backup360_Verify_" + Guid.NewGuid().ToString("N")[..10];
         await using var c = await OpenAsync(j, ct);
@@ -533,8 +565,10 @@ public static class MsSql
         try
         {
             await restore.ExecuteNonQueryAsync(ct);
+            if (await IsMasterAsync(c, path, ct)) return false;
             await using var check = new SqlCommand($"DBCC CHECKDB ({Quote(temp)}) WITH NO_INFOMSGS, ALL_ERRORMSGS", c) { CommandTimeout = 0 };
             await check.ExecuteNonQueryAsync(ct);
+            return true;
         }
         finally
         {
@@ -544,8 +578,8 @@ public static class MsSql
         }
     }
 
-    /// <summary>Yedek zincirini yeni adla geri yükler ve DBCC CHECKDB ile doğrular.</summary>
-    public static async Task RestoreAsNewAsync(Job j, IReadOnlyList<string> files, string newName, Action<int>? percent, CancellationToken ct)
+    /// <summary>Yedek zincirini yeni adla geri yükler ve DBCC CHECKDB ile doğrular. CHECKDB çalıştıysa true; master yedeğinde çalıştırılmaz.</summary>
+    public static async Task<bool> RestoreAsNewAsync(Job j, IReadOnlyList<string> files, string newName, Action<int>? percent, CancellationToken ct)
     {
         await using var c = await OpenAsync(j, ct);
         string dataDir, logDir;
@@ -593,8 +627,11 @@ public static class MsSql
                 }
             }
             await using (var finish = new SqlCommand($"RESTORE DATABASE {db} WITH RECOVERY", c) { CommandTimeout = 0 }) await finish.ExecuteNonQueryAsync(ct);
-            await using (var check = new SqlCommand($"DBCC CHECKDB ({db}) WITH NO_INFOMSGS, ALL_ERRORMSGS", c) { CommandTimeout = 0 }) await check.ExecuteNonQueryAsync(ct);
+            var master = await IsMasterAsync(c, files[0], ct);
+            if (!master)
+                await using (var check = new SqlCommand($"DBCC CHECKDB ({db}) WITH NO_INFOMSGS, ALL_ERRORMSGS", c) { CommandTimeout = 0 }) await check.ExecuteNonQueryAsync(ct);
             completed = true;
+            return !master;
         }
         catch (SqlException e) when (BackupHealth.IsCorruption(e))
         {
