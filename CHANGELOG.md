@@ -1,3 +1,12 @@
+## 2026.12.29.0831
+
+### Değişti
+- Disk dolmak üzere uyarısı, yedek hedefi olan diskte sıradaki yedeğin sığdığını ve diski neyin doldurduğunu da yazar: bu işin yedekleri, diğer işlerin yedekleri, başka dosyalar ve günde yazılan miktar
+- Açık disk uyarısındaki rakamlar her denetimde güncellenir; önceden uyarının ilk açıldığı andaki rakamlar kalıyordu
+
+### Düzeltildi
+- Disk uyarısındaki boş alan yüzdesi yukarı yuvarlanmaz: %9,8 artık "%10" görünmez
+
 ## 2026.12.28.1354
 
 ### Düzeltildi
