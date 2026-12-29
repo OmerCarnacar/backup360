@@ -172,6 +172,10 @@ public static class Problems
             """, ("$t", Now()), ("$k", kind), ("$r", refId), ("$n", name), ("$i", item), ("$l", level), ("$m", message)) > 0;
     }
 
+    /// <summary>Öğenin açık kaydındaki açıklamayı günceller; yeni kayıt açmaz, yeniden bildirim göndermez.</summary>
+    public static int Refresh(string kind, string item, string message) =>
+        Db.Exec("UPDATE problems SET message=$m WHERE resolved IS NULL AND kind=$k AND item=$i AND message<>$m", ("$m", message), ("$k", kind), ("$i", item));
+
     /// <summary>Öğenin açık kayıtlarını kapatır; keepLevel verilirse o seviyedeki kayıt açık kalır.</summary>
     public static int ResolveItem(string kind, string item, string? keepLevel = null) =>
         Db.Exec("UPDATE problems SET resolved=$t WHERE resolved IS NULL AND kind=$k AND item=$i AND ($l IS NULL OR level<>$l)",

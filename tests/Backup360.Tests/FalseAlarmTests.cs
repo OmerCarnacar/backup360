@@ -127,6 +127,32 @@ public class FalseAlarmTests
         Assert.Contains("Diske 3 günlük yedek sığıyor", open.Message);
     }
 
+    /// <summary>
+    /// Sunucudaki durum (29.12): dört gece duruyor, gecede yaklaşık 95 GB, 500 GB diskte 48,8 GB boş. Uyarı yalnızca "dolmak
+    /// üzere" diyordu; sıradaki yedeğin sığdığını ve yeri neyin doldurduğunu da yazar. Açık kayıttaki rakamlar güncel kalır.
+    /// </summary>
+    [Fact]
+    public void Low_disk_warning_says_that_the_next_backup_fits_and_what_fills_the_disk()
+    {
+        using var s = new Sandbox();
+        var temp = Directory.CreateDirectory(Path.Combine(s.Root, "gecici")).FullName;
+        Night(s, temp, newest: 0, perNight: 95 * Gb);
+        var free = 48 * Gb + 820L * (1 << 20);
+        (string, long, long)? Disk(string p) => p.StartsWith(s.Cloud2, StringComparison.OrdinalIgnoreCase) ? ("Y:\\", free, 500 * Gb) : ("C:\\", 105 * Gb, 476 * Gb);
+
+        var issue = Assert.Single(DiskSpace.Raise(Db.Jobs(), Disk, _ => false).New);
+        Assert.Equal(Problems.Warning, issue.Level);
+        Assert.StartsWith("Y:\\ diski dolmak üzere (Gece): boş 48,8 GB (%9,7).", issue.Message);
+        Assert.Contains("Sıradaki yedek sığar", issue.Message);
+        Assert.Contains("bu işin 4 günlük yedeği 380,0 GB", issue.Message);
+        Assert.Contains("başka dosyalar 71,2 GB", issue.Message);
+        Assert.Contains("günde yaklaşık 95,0 GB", issue.Message);
+
+        free = 45 * Gb;
+        Assert.Empty(DiskSpace.Raise(Db.Jobs(), Disk, _ => false).New);   // yeniden bildirilmez
+        Assert.Contains("boş 45,0 GB", Assert.Single(Problems.List(0, true)).Message);
+    }
+
     /// <summary>Günde bir çalışan iş bir gün iki kez çalıştırılınca gecelik tahmin şişmez.</summary>
     [Fact]
     public void Extra_manual_run_does_not_inflate_the_nightly_estimate()

@@ -188,11 +188,12 @@ public static class DiskSpace
     {
         measure ??= Measure;
         jobs = jobs.ToList();
+        var forecasts = jobs.SelectMany(j => Forecast(j, measure).Select(f => (Job: j, Forecast: f))).ToList();
         var disks = new Dictionary<string, (long Free, long Total, long Need, SortedSet<string> Uses)>(StringComparer.OrdinalIgnoreCase);
         foreach (var job in jobs)
         {
             var work = WorkNeed(job);
-            var forecast = Forecast(job, measure).Where(f => f.DailyBytes > 0).Select(f => f.Root).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var forecast = forecasts.Where(x => x.Job == job && x.Forecast.DailyBytes > 0).Select(x => x.Forecast.Root).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var (path, use) in Locations(job))
             {
                 if (measure(path) is not { } m) continue;
@@ -211,13 +212,21 @@ public static class DiskSpace
                 issues.Add(new DiskIssue(root, uses, d.Free, d.Total, d.Need, Problems.Error,
                     $"{root} diskinde yer yetersiz: boş {Size(d.Free)}, son yedeklere göre en az {Size(d.Need)} gerekebilir. Yedek yarıda kalabilir. Kullanan: {uses}."));
             else if (d.Free < LowFree || percent < LowPercent)
-                issues.Add(new DiskIssue(root, uses, d.Free, d.Total, d.Need, Problems.Warning,
-                    $"{root} diski dolmak üzere: boş {Size(d.Free)} (%{percent:0}). Kullanan: {uses}."));
+            {
+                // Yedek hedefinde "dolmak üzere" tek başına bir şey söylemez: sıradaki yedek sığıyor mu, yeri ne dolduruyor?
+                // Sığmıyorsa aşağıda hata yazılır. Aynı diskte birkaç iş varsa en çok yer kaplayan anlatılır.
+                var (owner, f) = forecasts.Where(x => x.Forecast.DailyBytes > 0 && string.Equals(x.Forecast.Root, root, StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(x => x.Forecast.StoredBytes).FirstOrDefault();
+                var shown = (Math.Floor(percent * 10) / 10).ToString("0.#", CultureInfo.GetCultureInfo("tr-TR"));   // %9,8 "%10" görünmesin
+                issues.Add(new DiskIssue(root, uses, d.Free, d.Total, d.Need, Problems.Warning, f == null
+                    ? $"{root} diski dolmak üzere: boş {Size(d.Free)} (%{shown}). Kullanan: {uses}."
+                    : $"{root} diski dolmak üzere ({owner.Name}): boş {Size(d.Free)} (%{shown}). Sıradaki yedek sığar: {Outlook(f)} {Usage(f)} Kullanan: {uses}."));
+            }
         }
         // Saklama kuralına göre bir sonraki yedek sığmıyorsa hata; birkaç gün içinde dolacaksa önceden uyarı.
         // Aynı diske yazan işlerden saklama süresi kısalınca sorunu çözen iş, yoksa en çok yer kaplayan iş söylenir.
         var said = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (job, f) in jobs.SelectMany(j => Forecast(j, measure).Select(f => (Job: j, Forecast: f)))
+        foreach (var (job, f) in forecasts
                      .OrderByDescending(x => x.Forecast.MaxKeepDays != null).ThenByDescending(x => x.Forecast.StoredBytes))
         {
             if (f.DailyBytes <= 0 || !disks.TryGetValue(f.Root, out var d) || issues.Any(i => i.Level == Problems.Error && string.Equals(i.Root, f.Root, StringComparison.OrdinalIgnoreCase))) continue;
@@ -259,6 +268,7 @@ public static class DiskSpace
             // Seviye değiştiyse (uyarıdan hataya) eski kayıt kapanır, yenisi açılır ve yeniden bildirilir.
             Problems.ResolveItem(Kind, i.Root, keepLevel: i.Level);
             if (Problems.Open(Kind, 0, Name, i.Root, i.Level, i.Message)) raised.Add(i);
+            else Problems.Refresh(Kind, i.Root, i.Message);   // açık kayıttaki rakamlar ilk günkü değil, son denetimdeki olsun
         }
         return (issues, raised);
     }
