@@ -1,3 +1,14 @@
+## 2026.12.30.0854
+
+### Eklendi
+- Always On dinleyicisine bağlanan SQL Server işi gruptaki bütün sunucuları tanır ve her veritabanını bulunduğu sunucudan alır. Yük devrinden sonra gruba girmeyen veritabanları yedeksiz kalmaz; SQL Server'ın o an hangi sunucuda çalıştığı sonucu değiştirmez. Mevcut işlerde de kendiliğinden açıktır; Veritabanı sekmesindeki "Bütün Always On sunucularından al" kutusundan kapatılabilir. Doğrudan bir sunucuya bağlanan iş, önceki gibi yalnızca o sunucuyu yedekler
+- Sistem veritabanları (master, model, msdb) gruptaki her sunucudan alınır; ana sunucu dışındakiler sunucu adını da taşır (master_SUNUCU2)
+- Bağlanılan sunucunun diski okunamıyorsa Always On veritabanları, diski okunabilen öteki sunucudaki eşitlenen kopyadan alınır. Eşitlenmeyen kopya kullanılmaz
+- Dinleyici yanıt vermezse iş, önceki çalışmadan bilinen sunuculara doğrudan bağlanır
+
+### Değişti
+- Sunuculardan birine ulaşılamazsa alınamayan veritabanları adlarıyla uyarı olarak yazılır, kalanlar yedeklenir
+
 ## 2026.12.30.0821
 
 ### Eklendi
