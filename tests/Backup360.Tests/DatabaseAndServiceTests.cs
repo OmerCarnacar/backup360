@@ -183,6 +183,109 @@ public class DatabaseTests
         }
     }
 
+    /// <summary>
+    /// Always On yük devrinden sonra: SQL Server başka bilgisayarda, "yedek klasörü" onun kendi diski. Dosyalar bu
+    /// bilgisayardan yalnızca paylaşım yolundan (burada bir bağlantı klasörü) görünür.
+    /// </summary>
+    private static async Task OnOtherServer(Func<Sandbox, Job, string, string, Task> body, bool shared = true)
+    {
+        using var s = new Sandbox();
+        var name = "b360_" + Guid.NewGuid().ToString("N")[..8];
+        var bak = Directory.CreateDirectory(Path.Combine(s.Root, "bak")).FullName;
+        var files = Directory.CreateDirectory(Path.Combine(s.Root, "mdf")).FullName;
+        var link = Path.Combine(s.Root, "paylasim");
+        var (code, text) = await Proc.RunAsync("cmd.exe", new[] { "/c", "mklink", "/J", link, bak }, null, default);
+        Assert.True(code == 0, text);
+        await Sql($"CREATE DATABASE [{name}] ON (NAME=d, FILENAME='{files}\\{name}.mdf') LOG ON (NAME=l, FILENAME='{files}\\{name}.ldf'); ALTER DATABASE [{name}] SET RECOVERY FULL");
+        try
+        {
+            await Sql("CREATE TABLE t(id int); INSERT t VALUES (1),(2)", name);
+            SqlFolder.HostOverride = "SUNUCU2";
+            SqlFolder.ShareOverride = (_, _) => shared ? link : null;
+            SqlFolder.VisibleOverride = p => !p.StartsWith(bak, StringComparison.OrdinalIgnoreCase) && File.Exists(p);
+            var job = DbJob("Gece", "mssql");
+            (job.DbServer, job.DbNames, job.DbBackupDir, job.DbCopyOnly) = (LocalDb, new() { name }, bak, false);
+            Db.Save(job);
+            await body(s, job, bak, name);
+        }
+        finally
+        {
+            (SqlFolder.HostOverride, SqlFolder.ShareOverride, SqlFolder.VisibleOverride) = (null, null, null);
+            await Drop(name);
+            if (Directory.Exists(link)) Directory.Delete(link);
+        }
+    }
+
+    [Fact]
+    public Task Backup_written_on_the_other_always_on_server_is_read_from_its_share() => OnOtherServer(async (s, job, bak, name) =>
+    {
+        // Önceki gece öteki sunucuda kalan dosya, yeni yedek gönderilene kadar durur.
+        var left = Path.Combine(bak, $"{name}_FULL_{DateTime.Now.AddDays(-1):yyyyMMdd-HHmmss}.bak");
+        File.WriteAllText(left, "x");
+        job.Targets = new() { "tanimsiz" };
+        Db.Save(job);
+        Assert.Equal("failed", (await BackupRunner.RunAsync(job.Id, null, default)).Status);
+        Assert.True(File.Exists(left));
+
+        job.Targets = new() { "gdrive" };
+        Db.Save(job);
+        var full = await BackupRunner.RunAsync(job.Id, null, default);
+        Assert.True(full.Status == "success", full.Detail);
+        Assert.Single(Directory.GetFiles(s.Cloud1, $"{name}_FULL_*.7z", SearchOption.AllDirectories));
+        Assert.Empty(Directory.GetFiles(bak));   // ne ara dosya ne de eski kalıntı
+
+        // Yeni adla geri yükleme de dosyayı öteki sunucunun okuyabildiği yere koyar.
+        var points = await RestoreCatalog.ListAsync(job, default);
+        await RestoreEngine.RestoreDatabaseAsync(points.Single(), points, name + "_r", _ => { }, null, default);
+        try { Assert.Equal(2, await Count("SELECT COUNT(*) FROM t", name + "_r")); }
+        finally { await Drop(name + "_r"); }
+
+        // Öteki sunucuda kalmış log yedeği kaybolmaz: sonraki çalışmada kendi damgasıyla gönderilir.
+        job.DbType = "log";
+        Db.Save(job);
+        var stamp = DateTime.Now.AddHours(-13).ToString("yyyyMMdd-HHmmss");
+        await Sql($"BACKUP LOG [{name}] TO DISK='{bak}\\{name}_LOG_{stamp}.trn'");
+        var log = await BackupRunner.RunAsync(job.Id, null, default);
+        Assert.True(log.Status == "success", log.Detail);
+        Assert.Equal(2, Directory.GetFiles(s.Cloud1, $"{name}_LOG_*.7z", SearchOption.AllDirectories).Length);
+        Assert.Single(Directory.GetFiles(s.Cloud1, $"{name}_LOG_{stamp}.7z", SearchOption.AllDirectories));
+        Assert.Empty(Directory.GetFiles(bak));
+    });
+
+    [Fact]
+    public Task Unreadable_other_server_stops_before_any_backup_is_taken() => OnOtherServer(async (s, job, bak, name) =>
+    {
+        foreach (var type in new[] { "full", "log" })
+        {
+            job.DbType = type;
+            Db.Save(job);
+            var r = await BackupRunner.RunAsync(job.Id, null, default);
+            Assert.Equal("failed", r.Status);
+            Assert.Contains("SUNUCU2", r.Detail);
+            Assert.DoesNotContain(Directory.GetFiles(bak), f => Path.GetFileName(f).StartsWith(name));   // yalnızca küçük deneme dosyası
+        }
+    }, shared: false);
+
+    [Fact]
+    public Task Databases_missing_on_the_other_server_are_reported() => OnOtherServer(async (s, job, bak, name) =>
+    {
+        job.DbAll = true;
+        Db.Save(job);
+        foreach (var db in new[] { name, "Arsiv" })
+            Db.RecordBackup("gdrive", "Backup360/Gece", $"2026-12-22/{db}_FULL_20261222-010011.7z", job.Id, job.Name, 1000, "a");
+        Db.RecordBackup("gdrive", "Backup360/Gece", "2026-12-22/Stok_LOG_20261222-010011.7z", job.Id, job.Name, 1000, "a");
+        var all = await MsSql.ListAsync(job, default);
+        var place = await SqlFolder.OpenAsync(job, bak, default);
+        Assert.Equal(new[] { "Arsiv" }, place.Missing(job, all));
+        Assert.Equal(Problems.Warning, Problems.Classify("  uyarı: " + place.MissingText(new[] { "Arsiv" }))!.Value.Level);
+
+        // Sunucu değişmediyse eksik veritabanı silinmiş demektir; her gece uyarı verilmez.
+        place.Remember(job);
+        Assert.Empty(place.Missing(job, all));
+        Assert.Equal(@"\\SUNUCU2\Y$\YEDEK", SqlFolder.AdminShare("SUNUCU2", @"Y:\YEDEK"));
+        Assert.Null(SqlFolder.AdminShare("SUNUCU2", @"\\nas\yedek"));
+    });
+
     [Fact]
     public async Task Sql_server_copy_only_flag_and_listing()
     {

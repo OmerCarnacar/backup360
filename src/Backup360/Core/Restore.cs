@@ -198,12 +198,14 @@ public static class RestoreEngine
                 throw new ArgumentException($"{newName} adında veritabanı zaten var; üzerine yazılmaz.");
             var chain = RestoreCatalog.Chain(selected, await RestoreCatalog.WithSiblingsAsync(selected, all, ct));
             log($"{chain.Count} yedek dosyası kullanılacak.");
-            var root = Path.Combine(await MsSql.BackupFolderAsync(job, ct), "b360restore-" + Guid.NewGuid().ToString("N")[..8]);
+            // SQL Server başka bilgisayardaysa dosyalar onun klasörüne paylaşımdan yazılır, SQL Server kendi yolundan okur.
+            var place = await SqlFolder.OpenAsync(job, await MsSql.BackupFolderAsync(job, ct), ct);
+            var root = Path.Combine(place.ReadDir, "b360restore-" + Guid.NewGuid().ToString("N")[..8]);
             Directory.CreateDirectory(root);
             try
             {
                 var files = new List<string>();
-                foreach (var point in chain) files.Add(await ExtractDumpAsync(point, root, log, percent, ct));
+                foreach (var point in chain) files.Add(Path.Combine(place.Dir, Path.GetRelativePath(place.ReadDir, await ExtractDumpAsync(point, root, log, percent, ct))));
                 log("SQL Server geri yükleniyor...");
                 log(await MsSql.RestoreAsNewAsync(job, files, newName, percent, ct)
                     ? "DBCC CHECKDB temiz."

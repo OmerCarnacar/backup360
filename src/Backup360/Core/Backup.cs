@@ -1255,6 +1255,7 @@ public static class BackupRunner
         string? notice = null;
         var restoreSkipped = false;   // çalışma sırasında doğan uyarı: geri yükleme sınavı yapılamadı ya da replika geride kaldı
         var preErrors = new List<string>();
+        var leftovers = new List<string>();   // başka sunucudaki yarım kalmış yedekler; ancak yenileri gönderilince silinir
         var progress = new ProduceProgress(log);
 
         void Note(DecisionKind kind, string db, string reason)
@@ -1292,14 +1293,28 @@ public static class BackupRunner
                     foreach (var missing in job.DbNames.Where(n => !all.Any(d => string.Equals(d.Name, n, StringComparison.OrdinalIgnoreCase))))
                         preErrors.Add($"{missing}: veritabanı sunucuda bulunamadı");
                 var dir = await Patient("yedek klasörü", () => MsSql.BackupFolderAsync(job, ct));
+                // Always On dinleyicisi yük devrinden sonra başka sunucuya bağlar; yedek o sunucunun diskine yazılır.
+                var place = await Patient("sunucu adı", () => SqlFolder.OpenAsync(job, dir, ct));
+                if (await place.WhyUnreadableAsync(job, ct) is { } unreadable) throw new BackupUnreachableException(unreadable + " Yedek bu yüzden başlatılmadı.");
+                if (place.Share != null) log.Write($"  SQL Server şu an {place.Host} üzerinde, Backup360 {Environment.MachineName} üzerinde: yedekler {place.Share} yolundan okunacak.");
+                if (place.Missing(job, all) is { Count: > 0 } missingHere)
+                {
+                    log.Write("  uyarı: " + place.MissingText(missingHere));
+                    warnings = true;
+                    notice ??= $"{missingHere.Count} veritabanı bağlanılan sunucuda yok, yedeklenmedi; adları Sorunlar sayfasında.";
+                }
+                else place.Remember(job);
                 // Önceki çalışmalardan kalan ara yedekler diski doldurur; yenisi alınmadan önce silinir.
                 try
                 {
                     var suffix = "_" + job.DbType.ToUpperInvariant();
                     long freed = 0;
-                    var orphans = OrphanWorkFiles(dir, chosen.Select(d => Cloud.SafeName(d.Name) + suffix), DateTime.Now);
+                    var orphans = new[] { dir, place.ReadDir }.Distinct(StringComparer.OrdinalIgnoreCase)
+                        .SelectMany(d => OrphanWorkFiles(d, chosen.Select(x => Cloud.SafeName(x.Name) + suffix), DateTime.Now)).ToList();
                     foreach (var file in orphans)
                     {
+                        // Öteki sunucuda kalan dosya hiç gönderilememiş olabilir: o gecenin tek yedeği yenisi gelmeden silinmez.
+                        if (place.Share != null && !IsSqlLog(job) && file.StartsWith(place.Share, StringComparison.OrdinalIgnoreCase)) { leftovers.Add(file); continue; }
                         // Yarım kalan çalışmanın log yedeği silinmez: SQL Server o parçayı bir daha vermez. Bekletilir, bu çalışmada gönderilir.
                         if (IsSqlLog(job)) { PendingLogs.Rescue(job, file, log.Write); continue; }
                         try { var length = new FileInfo(file).Length; File.Delete(file); freed += length; log.Write($"  önceki çalışmadan kalan ara yedek silindi: {file}"); }
@@ -1310,7 +1325,7 @@ public static class BackupRunner
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write("  not: çalışma klasörü taranamadı: " + e.Message); }
                 // SQL yedeği hedefle aynı diske yazılıyorsa, yazılmadan önce o hedefte yer açılır.
                 var sameDisk = job.DeleteOldestWhenFull || job.KeepDays > 0
-                    ? job.Targets.Where(t => Cloud.LocalRoot(t) is { } root && string.Equals(Path.GetPathRoot(Path.GetFullPath(root)), Path.GetPathRoot(Path.GetFullPath(dir)), StringComparison.OrdinalIgnoreCase)).ToList()
+                    ? job.Targets.Where(t => Cloud.LocalRoot(t) is { } root && string.Equals(Path.GetPathRoot(Path.GetFullPath(root)), Path.GetPathRoot(Path.GetFullPath(place.ReadDir)), StringComparison.OrdinalIgnoreCase)).ToList()
                     : new List<string>();
                 if (chosen.Any(d => d.InAg) && await CheckAlwaysOnAsync(job, log, ct))
                 {
@@ -1353,6 +1368,7 @@ public static class BackupRunner
                         progress.Stage("sqlbackup", db.Name);
                         log.Write($"[{db.Name}] SQL Server yedeği alınıyor ({job.DbType})...");
                         var taken = false;
+                        var file = path;   // aynı dosyanın bu bilgisayardan okunduğu yol
                         try
                         {
                             // Tahmin: sıkıştırılmış SQL yedeği veri boyutunun yaklaşık yarısından küçüktür.
@@ -1367,6 +1383,8 @@ public static class BackupRunner
                                 }
                             await MsSql.BackupAsync(job, db, job.DbType, decision.CopyOnly || MsSql.IsAddedSystem(job, db.Name), path, progress.Percent, ct, compress);
                             taken = true;
+                            file = await place.FindAsync(job, path, ct) ?? throw new BackupUnreachableException($"Yedek alındı ama bu bilgisayardan okunamıyor: {path}. {place.Unreadable}" +
+                                (IsSqlLog(job) ? " Log yedeği yalnızca o dosyadadır, silmeyin." : ""));
                             if (job.LowImpact && db.Role == "SECONDARY" && await ReportRedoAsync(job, db.Name, log, ct)) restoreSkipped = true;
                             progress.Stage("sqlverify", db.Name);
                             log.Write($"[{db.Name}] RESTORE VERIFYONLY...");
@@ -1402,24 +1420,20 @@ public static class BackupRunner
                         }
                         catch (Microsoft.Data.SqlClient.SqlException e) when (BackupHealth.IsCorruption(e))
                         {
-                            TryDelete(path);
+                            TryDelete(file);
                             throw new BackupCorruptException($"SQL Server yedeği bozuk, gönderilmedi: {e.Message}" + (IsSqlLog(job) ? BrokenChain : ""), e);
                         }
                         catch
                         {
                             // Alınmış log yedeği silinmez (iptal, doğrulama ya da bağlantı hatası): bekletilir, sonraki çalışmada gönderilir.
-                            if (taken && IsSqlLog(job)) PendingLogs.Rescue(job, path, log.Write);
-                            else TryDelete(path);
+                            if (taken && IsSqlLog(job)) PendingLogs.Rescue(job, file, log.Write);
+                            else TryDelete(file);
                             throw;
-                        }
-                        if (!File.Exists(path))
-                        {
-                            throw new BackupUnreachableException($"Yedek sunucuda alındı ama bu bilgisayardan okunamıyor: {path}. Uygulamayı SQL Server'da çalıştırın veya her ikisinin eriştiği bir ağ klasörü (UNC) belirtin.");
                         }
                         var packed = compress;
                         try { packed = compress || await MsSql.IsCompressedAsync(job, path, ct); }
                         catch (Microsoft.Data.SqlClient.SqlException e) when (!ct.IsCancellationRequested) { log.Write($"  not: {db.Name} yedeğinin başlığı okunamadı: {e.Message}"); }
-                        return (path, packed);
+                        return (file, packed);
                     }));
                 }
                 break;
@@ -1531,6 +1545,13 @@ public static class BackupRunner
             await ProduceAndCompressAsync(run, plan, today, () => restoreSkipped, progress, ct);
         }, ct);
         PruneStore(space, log);
+        if (run.Errors.Count == 0)
+            foreach (var file in leftovers)
+            {
+                TryDelete(file);
+                log.Write(File.Exists(file) ? $"  not: önceki çalışmadan kalan ara yedek silinemedi: {file}" : $"  önceki çalışmadan kalan ara yedek silindi: {file}");
+            }
+        else if (leftovers.Count > 0) log.Write($"  not: SQL Server'da önceki çalışmadan kalan {leftovers.Count} yedek dosyası duruyor; bütün yedekler gönderilince silinir.");
 
         if (plan.Count == 0 && run.Errors.Count == 0)
         {

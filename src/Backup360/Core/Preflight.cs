@@ -19,7 +19,7 @@ public sealed class PreflightSettings
 /// <summary>
 /// Akşam ön kontrolü: önümüzdeki 24 saatte çalışacak günlük ve haftalık işlerin yedek almasını engelleyecek şeyleri
 /// önceden arar ki sorun sabah değil, müdahale edilebilecek saatte öğrenilsin. Yalnızca okur; tek yazdığı, yerel
-/// hedefte hemen silinen boş bir deneme dosyasıdır. Hiçbir yedeği durdurmaz ya da ertelemez. Disk alanı ve geciken
+/// hedefte hemen silinen boş bir deneme dosyası ve SQL Server başka bilgisayardaysa küçük bir deneme yedeğidir. Hiçbir yedeği durdurmaz ya da ertelemez. Disk alanı ve geciken
 /// işler burada yeniden denetlenmez: koruma görevi onları zaten her çalıştığında izler.
 /// </summary>
 public static class Preflight
@@ -219,7 +219,10 @@ public static class Preflight
         if (run.Count == 0) return;
 
         var dir = await Patient("yedek klasörü", () => MsSql.BackupFolderAsync(job, ct));
-        if (!await Exists(dir, ct))
+        var place = await Patient("sunucu adı", () => SqlFolder.OpenAsync(job, dir, ct));
+        if (place.Missing(job, all) is { Count: > 0 } absent) add("Eksik veritabanları", Problems.Warning, place.MissingText(absent));
+        if (await place.WhyUnreadableAsync(job, ct) is { } unreadable) add("SQL yedek klasörü", Problems.Error, unreadable);
+        else if (!await Exists(place.ReadDir, ct))
             add("SQL yedek klasörü", Problems.Error, $"SQL Server yedek klasörüne Backup360'tan ulaşılamıyor: {dir}. Klasör silinmiş, sürücüsü bağlı değil ya da bu Windows hesabının okuma izni yok.");
 
         try
