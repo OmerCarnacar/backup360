@@ -89,6 +89,7 @@ public partial class JobEditorWindow
         DbType.SelectedIndex = Math.Max(0, Array.IndexOf(DbTypes, job.DbType));
         DbCopyOnly.IsChecked = job.DbCopyOnly;
         DbSystem.IsChecked = job.DbSystem;
+        DbAllServers.IsChecked = job.DbAllServers;
         DbRestoreTest.IsChecked = job.DbRestoreTest;
         DbDir.Text = job.DbBackupDir;
         DbAg.SelectedIndex = job.DbAgPolicy == "current" ? 1 : 0;
@@ -429,6 +430,7 @@ public partial class JobEditorWindow
             _job.DbType = DbTypes[Math.Max(0, DbType.SelectedIndex)];
             _job.DbCopyOnly = DbCopyOnly.IsChecked == true;
             _job.DbSystem = DbSystem.IsChecked == true;
+            _job.DbAllServers = DbAllServers.IsChecked == true;
             _job.DbRestoreTest = DbRestoreTest.IsChecked == true;
             _job.DbBackupDir = DbDir.Text.Trim();
             _job.DbAgPolicy = DbAg.SelectedIndex == 1 ? "current" : "preferred";

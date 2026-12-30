@@ -200,7 +200,7 @@ public class DatabaseTests
         try
         {
             await Sql("CREATE TABLE t(id int); INSERT t VALUES (1),(2)", name);
-            SqlFolder.HostOverride = "SUNUCU2";
+            SqlFolder.HostOverride = _ => "SUNUCU2";
             SqlFolder.ShareOverride = (_, _) => shared ? link : null;
             SqlFolder.VisibleOverride = p => !p.StartsWith(bak, StringComparison.OrdinalIgnoreCase) && File.Exists(p);
             var job = DbJob("Gece", "mssql");
@@ -276,7 +276,7 @@ public class DatabaseTests
 
             // Geri dönünce de bir kez bildirilir; olay yoksa nerede aranacağı yazılır.
             ClusterEvents.ReadOverride = _ => new();
-            SqlFolder.HostOverride = Environment.MachineName;
+            SqlFolder.HostOverride = _ => Environment.MachineName;
             var back = (await SqlFolder.OpenAsync(job, bak, default)).MovedText(job, DateTime.Now);
             Assert.Contains($"önceden SUNUCU2, şimdi {Environment.MachineName}", back);
             Assert.Contains("Cluster Events", back);
@@ -290,12 +290,12 @@ public class DatabaseTests
         using var s = new Sandbox();
         var job = DbJob("Gece", "mssql");
         Db.Save(job);
-        SqlFolder.HostOverride = Environment.MachineName;
+        SqlFolder.HostOverride = _ => Environment.MachineName;
         try
         {
             Assert.Null((await SqlFolder.OpenAsync(job, @"C:\yedek", default)).MovedText(job, DateTime.Now));
             // Ağ klasörüyle başından beri uzak sunucuyu yedekleyen iş ilk çalışmada yanlış uyarı vermez.
-            SqlFolder.HostOverride = "UZAK";
+            SqlFolder.HostOverride = _ => "UZAK";
             Assert.Null((await SqlFolder.OpenAsync(job, @"\\nas\yedek", default)).MovedText(job, DateTime.Now));
         }
         finally { SqlFolder.HostOverride = null; }
@@ -326,12 +326,12 @@ public class DatabaseTests
         Db.RecordBackup("gdrive", "Backup360/Gece", "2026-12-22/Stok_LOG_20261222-010011.7z", job.Id, job.Name, 1000, "a");
         var all = await MsSql.ListAsync(job, default);
         var place = await SqlFolder.OpenAsync(job, bak, default);
-        Assert.Equal(new[] { "Arsiv" }, place.Missing(job, all));
+        Assert.Equal(new[] { "Arsiv" }, place.Missing(job, all.Select(x => x.Name)));
         Assert.Equal(Problems.Warning, Problems.Classify("  uyarı: " + place.MissingText(new[] { "Arsiv" }))!.Value.Level);
 
         // Sunucu değişmediyse eksik veritabanı silinmiş demektir; her gece uyarı verilmez.
         place.Remember(job);
-        Assert.Empty(place.Missing(job, all));
+        Assert.Empty(place.Missing(job, all.Select(x => x.Name)));
         Assert.Equal(@"\\SUNUCU2\Y$\YEDEK", SqlFolder.AdminShare("SUNUCU2", @"Y:\YEDEK"));
         Assert.Null(SqlFolder.AdminShare("SUNUCU2", @"\\nas\yedek"));
     });

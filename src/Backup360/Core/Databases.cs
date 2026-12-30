@@ -367,6 +367,8 @@ public static class MsSql
         return j.DbSystem && j.DbType == "full" ? chosen.Concat(all.Where(d => IsAddedSystem(j, d.Name))) : chosen;
     }
 
+    public static bool IsSystem(string name) => SystemDbs.Contains(name, StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Kullanıcının tek tek seçmediği, işin kendiliğinden eklediği sistem veritabanı mı?</summary>
     public static bool IsAddedSystem(Job j, string name) =>
         SystemDbs.Contains(name, StringComparer.OrdinalIgnoreCase) && (j.DbAll || !j.DbNames.Contains(name, StringComparer.OrdinalIgnoreCase));

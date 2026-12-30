@@ -16,7 +16,7 @@ public sealed class SqlFolder
     private const string ProbeName = "b360_erisim_denemesi.bak";
 
     /// <summary>Testler içindir: SQL Server'ın bulunduğu bilgisayar, paylaşım yolu ve bu bilgisayardan görünürlük.</summary>
-    public static string? HostOverride { get; set; }
+    public static Func<Job, string>? HostOverride { get; set; }
     public static Func<string, string, string?>? ShareOverride { get; set; }
     public static Func<string, bool>? VisibleOverride { get; set; }
 
@@ -46,7 +46,7 @@ public sealed class SqlFolder
     /// <summary>SQL Server'ın şu an üzerinde çalıştığı bilgisayar; yük devretme kümesinde o anki düğüm.</summary>
     private static async Task<string> HostAsync(Job job, CancellationToken ct)
     {
-        if (HostOverride is { } known) return known;
+        if (HostOverride is { } known) return known(job);
         await using var c = await MsSql.OpenAsync(job, ct);
         await using var cmd = new SqlCommand("SELECT CAST(SERVERPROPERTY('ComputerNamePhysicalNetBIOS') AS nvarchar(256))", c);
         return await cmd.ExecuteScalarAsync(ct) as string ?? Environment.MachineName;
@@ -124,7 +124,7 @@ public sealed class SqlFolder
         var cause = ClusterEvents.Summary(ClusterEvents.Read(since));
         return $"SQL Server başka sunucuya geçti: önceden {before}, şimdi {Host}. " +
             (cause != null ? $"{Environment.MachineName} üzerindeki küme olayları: {cause}." : "Nedeni bu bilgisayarın olay günlüğünde yok; Failover Cluster Manager'da Cluster Events bölümüne bakın.") +
-            $" Yedekler artık {Host} üzerinden alınıyor. Geçiş planlı değilse sunucu yöneticisine bildirin.";
+            $" Always On veritabanları artık {Host} üzerinde çalışıyor. Geçiş planlı değilse sunucu yöneticisine bildirin.";
     }
 
     /// <summary>Aynı geçiş bir kez bildirilir.</summary>
@@ -139,16 +139,27 @@ public sealed class SqlFolder
     /// kendi sunucusundadır; yük devrinden sonra "tüm veritabanları" seçimi onu sessizce atlıyordu. Sunucu değişmediyse
     /// veritabanı silinmiş demektir, uyarılmaz.
     /// </summary>
-    public List<string> Missing(Job job, IEnumerable<DbInfo> all)
+    public List<string> Missing(Job job, IEnumerable<string> all)
     {
         if (!job.DbAll) return new();   // seçilen veritabanı bulunamazsa iş zaten hata verir
         if (string.Equals(Db.GetSetting(ServerKey(job)) ?? Environment.MachineName, Host, StringComparison.OrdinalIgnoreCase)) return new();
-        var here = all.Select(d => Cloud.SafeName(d.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return NotIn(Recorded(job), all);
+    }
+
+    public static List<string> NotIn(IEnumerable<string> recorded, IEnumerable<string> databases)
+    {
+        var here = databases.Select(Cloud.SafeName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return recorded.Where(db => !here.Contains(db)).Order(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>İşin son günlerde bu türde yedeklediği veritabanlarının dosya adındaki adları.</summary>
+    public static HashSet<string> Recorded(Job job, int days = 7)
+    {
         var name = new Regex($@"(?:^|/)(?<db>[^/]+)_{Regex.Escape(job.DbType)}_\d{{8}}-\d{{6}}\.[A-Za-z0-9.]+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         return Db.Query("SELECT DISTINCT path FROM backup_files WHERE job_id=$j AND created>=$s", r => r.GetString(0),
-                ("$j", job.Id), ("$s", DateTime.Now.AddDays(-7).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)))
+                ("$j", job.Id), ("$s", DateTime.Now.AddDays(-days).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)))
             .Select(p => name.Match(p)).Where(m => m.Success).Select(m => m.Groups["db"].Value)
-            .Where(db => !here.Contains(db)).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Hiçbir veritabanı eksik değilken bağlanılan sunucu, sonraki karşılaştırma için yazılır.</summary>

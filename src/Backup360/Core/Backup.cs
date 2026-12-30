@@ -1272,176 +1272,181 @@ public static class BackupRunner
                 // Sunucu iş başladığında meşgulse gecelik yedek bırakılmaz: neden yazılır, beklenip yeniden denenir.
                 Task<T> Patient<T>(string what, Func<Task<T>> read) =>
                     SqlPatience.TryAsync(read, what, SqlPatience.Waits(job), log.Write, ct, () => SqlPatience.LogActivityAsync(job, log.Write, ct));
-                var all = await Patient("veritabanı listesi", () => MsSql.ListAsync(job, ct));
-                var chosen = MsSql.SelectForBackup(job, all).ToList();
-                var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-                try
+                // Dinleyici adresi yük devrinden sonra başka sunucuya bağlar; veritabanları hangi sunucudaysa oradan alınır.
+                var cluster = await SqlCluster.OpenAsync(job, (what, read) => Patient(what, async () => { await read(); return true; }), ct);
+                if (cluster.Connected is { } linked)
                 {
-                    sizes = await MsSql.DataSizesAsync(job, ct);
-                    chosen = MsSql.LargestFirst(chosen, sizes);
-                    if (chosen.Count > 1) log.Write($"  Sıra büyükten küçüğe: {string.Join(", ", chosen.Take(3).Select(d => $"{d.Name} ({sizes.GetValueOrDefault(d.Name) / 1073741824.0:0.#} GB)"))}{(chosen.Count > 3 ? " ..." : "")}");
+                    if (linked.Place.MovedText(job, DateTime.Now) is { } moved)
+                    {
+                        log.Write("  uyarı: " + moved);
+                        warnings = true;
+                        notice ??= $"SQL Server artık {linked.Place.Host} sunucusunda çalışıyor; nedeni Sorunlar sayfasında.";
+                    }
+                    linked.Place.Seen(job, DateTime.Now);
                 }
-                catch (Microsoft.Data.SqlClient.SqlException e) { log.Write("  not: veritabanı boyutları okunamadı, ad sırasıyla yedekleniyor: " + e.Message); }
-                if (chosen.Where(d => MsSql.IsAddedSystem(job, d.Name)).Select(d => d.Name).ToList() is { Count: > 0 } system)
+                foreach (var note in cluster.Notes) log.Write("  " + note);
+                foreach (var warning in cluster.Warnings)
                 {
-                    var server = job.DbServer;
-                    try { server = await MsSql.ServerNameAsync(job, ct); }
-                    catch (Microsoft.Data.SqlClient.SqlException) { }
-                    log.Write($"  Sistem veritabanları da yedekleniyor: {string.Join(", ", system)} (sunucu: {server}).");
+                    log.Write("  uyarı: " + warning);
+                    warnings = true;
+                    notice ??= "Bazı veritabanları yedeklenmedi ya da sunuculardan birine ulaşılamadı; ayrıntı Sorunlar sayfasında.";
                 }
+                if (cluster.Blocked is { } blocked) throw new BackupUnreachableException(blocked + " Yedek bu yüzden başlatılmadı.");
+                foreach (var (db, reason) in cluster.Failed) Note(DecisionKind.Fail, db, reason);
                 if (!job.DbAll)
-                    foreach (var missing in job.DbNames.Where(n => !all.Any(d => string.Equals(d.Name, n, StringComparison.OrdinalIgnoreCase))))
+                    foreach (var missing in job.DbNames.Where(n => !cluster.Has(n)))
                         preErrors.Add($"{missing}: veritabanı sunucuda bulunamadı");
-                var dir = await Patient("yedek klasörü", () => MsSql.BackupFolderAsync(job, ct));
-                // Always On dinleyicisi yük devrinden sonra başka sunucuya bağlar; yedek o sunucunun diskine yazılır.
-                var place = await Patient("sunucu adı", () => SqlFolder.OpenAsync(job, dir, ct));
-                if (place.MovedText(job, DateTime.Now) is { } moved)
+                var agChecked = false;
+                foreach (var node in cluster.Nodes.Where(n => n.Unreadable == null))
                 {
-                    log.Write("  uyarı: " + moved);
-                    warnings = true;
-                    notice ??= $"SQL Server artık {place.Host} sunucusunda çalışıyor; nedeni Sorunlar sayfasında.";
-                }
-                place.Seen(job, DateTime.Now);
-                if (await place.WhyUnreadableAsync(job, ct) is { } unreadable) throw new BackupUnreachableException(unreadable + " Yedek bu yüzden başlatılmadı.");
-                if (place.Share != null) log.Write($"  SQL Server şu an {place.Host} üzerinde, Backup360 {Environment.MachineName} üzerinde: yedekler {place.Share} yolundan okunacak.");
-                if (place.Missing(job, all) is { Count: > 0 } missingHere)
-                {
-                    log.Write("  uyarı: " + place.MissingText(missingHere));
-                    warnings = true;
-                    notice ??= $"{missingHere.Count} veritabanı bağlanılan sunucuda yok, yedeklenmedi; adları Sorunlar sayfasında.";
-                }
-                else place.Remember(job);
-                // Önceki çalışmalardan kalan ara yedekler diski doldurur; yenisi alınmadan önce silinir.
-                try
-                {
-                    var suffix = "_" + job.DbType.ToUpperInvariant();
-                    long freed = 0;
-                    var orphans = new[] { dir, place.ReadDir }.Distinct(StringComparer.OrdinalIgnoreCase)
-                        .SelectMany(d => OrphanWorkFiles(d, chosen.Select(x => Cloud.SafeName(x.Name) + suffix), DateTime.Now)).ToList();
-                    foreach (var file in orphans)
+                    var (chosen, place, dir) = (node.Chosen, node.Place, node.Place.Dir);
+                    var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                    try
                     {
-                        // Öteki sunucuda kalan dosya hiç gönderilememiş olabilir: o gecenin tek yedeği yenisi gelmeden silinmez.
-                        if (place.Share != null && !IsSqlLog(job) && file.StartsWith(place.Share, StringComparison.OrdinalIgnoreCase)) { leftovers.Add(file); continue; }
-                        // Yarım kalan çalışmanın log yedeği silinmez: SQL Server o parçayı bir daha vermez. Bekletilir, bu çalışmada gönderilir.
-                        if (IsSqlLog(job)) { PendingLogs.Rescue(job, file, log.Write); continue; }
-                        try { var length = new FileInfo(file).Length; File.Delete(file); freed += length; log.Write($"  önceki çalışmadan kalan ara yedek silindi: {file}"); }
-                        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"  not: kalan ara yedek silinemedi: {file} ({e.Message})"); }
+                        sizes = await MsSql.DataSizesAsync(node.Job, ct);
+                        chosen = MsSql.LargestFirst(chosen, sizes);
+                        if (chosen.Count > 1) log.Write($"  Sıra büyükten küçüğe: {string.Join(", ", chosen.Take(3).Select(d => $"{d.Name} ({sizes.GetValueOrDefault(d.Name) / 1073741824.0:0.#} GB)"))}{(chosen.Count > 3 ? " ..." : "")}");
                     }
-                    if (freed > 0) log.Write($"Çalışma klasöründe {freed / 1073741824.0:0.0} GB yer açıldı (yarım kalmış eski çalışmaların dosyaları).");
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write("  not: çalışma klasörü taranamadı: " + e.Message); }
-                // SQL yedeği hedefle aynı diske yazılıyorsa, yazılmadan önce o hedefte yer açılır.
-                var sameDisk = job.DeleteOldestWhenFull || job.KeepDays > 0
-                    ? job.Targets.Where(t => Cloud.LocalRoot(t) is { } root && string.Equals(Path.GetPathRoot(Path.GetFullPath(root)), Path.GetPathRoot(Path.GetFullPath(place.ReadDir)), StringComparison.OrdinalIgnoreCase)).ToList()
-                    : new List<string>();
-                if (chosen.Any(d => d.InAg) && await CheckAlwaysOnAsync(job, log, ct))
-                {
-                    warnings = true;
-                    notice ??= "Always On uyarısı var; ayrıntı Sorunlar sayfasında. Yedekler alındı.";
-                }
-                var compress = false;
-                // SQL Server kendi sıkıştırmasını 7-Zip'ten çok daha az işlemciyle yapar; SQL Server makinesinde her zaman kullanılır.
-                if (job.LowImpact || job.RawSql || CpuLimit.SqlServerHere)
-                {
-                    compress = await Patient("sunucu sürümü", () => MsSql.SupportsCompressionAsync(job, ct));
-                    log.Write((job.LowImpact ? "  Düşük etki modu açık" : CpuLimit.SqlServerHere ? "  SQL Server bu makinede çalışıyor" : "  Yedek 7z'ye konmadan gönderilecek") +
-                        (compress ? "; SQL Server yedeği sunucuda sıkıştırılıyor." : "; bu SQL Server sürümü (Express) yedek sıkıştırmayı desteklemiyor, sunucuda sıkıştırılmadan alınıyor."));
-                }
-                var logs = new Dictionary<string, MsSql.LogState>();
-                try { logs = await MsSql.LogStatesAsync(job, ct); }
-                catch (Microsoft.Data.SqlClient.SqlException e) { log.Write("  not: işlem günlüğü doluluğu okunamadı: " + e.Message); }
-                foreach (var db in chosen)
-                {
-                    var decision = AlwaysOn.Decide(db, job.DbType, job.DbAgPolicy, job.DbCopyOnly);
-                    if (decision.Kind != DecisionKind.Run) { Note(decision.Kind, db.Name, decision.Reason); continue; }
-                    var name = $"{Cloud.SafeName(db.Name)}_{job.DbType.ToUpperInvariant()}";
-                    if (MsSql.LogCheck(db.Name, logs.GetValueOrDefault(db.Name), job.DbType) is { } logIssue)
+                    catch (Microsoft.Data.SqlClient.SqlException e) { log.Write("  not: veritabanı boyutları okunamadı, ad sırasıyla yedekleniyor: " + e.Message); }
+                    if (chosen.Where(d => MsSql.IsAddedSystem(job, d.Name)).Select(d => d.Name).ToList() is { Count: > 0 } system)
                     {
-                        if (logIssue.Fail)
+                        log.Write($"  Sistem veritabanları da yedekleniyor: {string.Join(", ", system)} (sunucu: {node.Name}).");
+                    }
+                    if (place.Share != null) log.Write($"  {node.Name} başka bilgisayarda ({place.Host}), Backup360 {Environment.MachineName} üzerinde: yedekler {place.Share} yolundan okunacak.");
+                    // Önceki çalışmalardan kalan ara yedekler diski doldurur; yenisi alınmadan önce silinir.
+                    try
+                    {
+                        var suffix = "_" + job.DbType.ToUpperInvariant();
+                        long freed = 0;
+                        var orphans = new[] { dir, place.ReadDir }.Distinct(StringComparer.OrdinalIgnoreCase)
+                            .SelectMany(d => OrphanWorkFiles(d, chosen.Select(x => cluster.Label(node, x.Name)).Concat(cluster.AgNames).Distinct(StringComparer.OrdinalIgnoreCase).Select(x => Cloud.SafeName(x) + suffix), DateTime.Now)).ToList();
+                        foreach (var file in orphans)
                         {
-                            log.Write($"[{name}] HATA: {logIssue.Message}");
-                            preErrors.Add($"{db.Name}: {logIssue.Message}");
-                            continue;
+                            // Öteki sunucuda kalan dosya hiç gönderilememiş olabilir: o gecenin tek yedeği yenisi gelmeden silinmez.
+                            if (place.Share != null && !IsSqlLog(job) && file.StartsWith(place.Share, StringComparison.OrdinalIgnoreCase)) { leftovers.Add(file); continue; }
+                            // Yarım kalan çalışmanın log yedeği silinmez: SQL Server o parçayı bir daha vermez. Bekletilir, bu çalışmada gönderilir.
+                            if (IsSqlLog(job)) { PendingLogs.Rescue(job, file, log.Write); continue; }
+                            try { var length = new FileInfo(file).Length; File.Delete(file); freed += length; log.Write($"  önceki çalışmadan kalan ara yedek silindi: {file}"); }
+                            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write($"  not: kalan ara yedek silinemedi: {file} ({e.Message})"); }
                         }
-                        // Sistem veritabanının logu küçüktür ve log yedeği önerilmez; her gece uyarı verilmez.
-                        var minor = MsSql.IsAddedSystem(job, db.Name);
-                        log.Write($"  {(minor ? "not" : "uyarı")}: {db.Name} {logIssue.Message}");
-                        if (!minor) warnings = true;
+                        if (freed > 0) log.Write($"Çalışma klasöründe {freed / 1073741824.0:0.0} GB yer açıldı (yarım kalmış eski çalışmaların dosyaları).");
                     }
-                    if (db.InAg) log.Write($"  {db.Name}: Always On {db.AgName}, rol {db.Role}" + (decision.CopyOnly ? ", COPY_ONLY" : ""));
-                    plan.Add((name, async () =>
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.Write("  not: çalışma klasörü taranamadı: " + e.Message); }
+                    // SQL yedeği hedefle aynı diske yazılıyorsa, yazılmadan önce o hedefte yer açılır.
+                    var sameDisk = job.DeleteOldestWhenFull || job.KeepDays > 0
+                        ? job.Targets.Where(t => Cloud.LocalRoot(t) is { } root && string.Equals(Path.GetPathRoot(Path.GetFullPath(root)), Path.GetPathRoot(Path.GetFullPath(place.ReadDir)), StringComparison.OrdinalIgnoreCase)).ToList()
+                        : new List<string>();
+                    if (chosen.Count == 0) continue;
+                    if (!agChecked && chosen.Any(d => d.InAg) && (agChecked = true) && await CheckAlwaysOnAsync(node.Job, log, ct))
                     {
-                        var path = Path.Combine(dir, $"{name}_{stamp}.{(job.DbType == "log" ? "trn" : "bak")}");
-                        progress.Stage("sqlbackup", db.Name);
-                        log.Write($"[{db.Name}] SQL Server yedeği alınıyor ({job.DbType})...");
-                        var taken = false;
-                        var file = path;   // aynı dosyanın bu bilgisayardan okunduğu yol
-                        try
+                        warnings = true;
+                        notice ??= "Always On uyarısı var; ayrıntı Sorunlar sayfasında. Yedekler alındı.";
+                    }
+                    var compress = false;
+                    // SQL Server kendi sıkıştırmasını 7-Zip'ten çok daha az işlemciyle yapar; SQL Server makinesinde her zaman kullanılır.
+                    if (job.LowImpact || job.RawSql || CpuLimit.SqlServerHere)
+                    {
+                        compress = await Patient("sunucu sürümü", () => MsSql.SupportsCompressionAsync(node.Job, ct));
+                        log.Write((job.LowImpact ? "  Düşük etki modu açık" : CpuLimit.SqlServerHere ? "  SQL Server bu makinede çalışıyor" : "  Yedek 7z'ye konmadan gönderilecek") +
+                            (compress ? "; SQL Server yedeği sunucuda sıkıştırılıyor." : "; bu SQL Server sürümü (Express) yedek sıkıştırmayı desteklemiyor, sunucuda sıkıştırılmadan alınıyor."));
+                    }
+                    var logs = new Dictionary<string, MsSql.LogState>();
+                    try { logs = await MsSql.LogStatesAsync(node.Job, ct); }
+                    catch (Microsoft.Data.SqlClient.SqlException e) { log.Write("  not: işlem günlüğü doluluğu okunamadı: " + e.Message); }
+                    foreach (var db in chosen)
+                    {
+                        var decision = AlwaysOn.Decide(db, job.DbType, cluster.Many ? "current" : job.DbAgPolicy, job.DbCopyOnly);
+                        if (decision.Kind != DecisionKind.Run) { Note(decision.Kind, db.Name, decision.Reason); continue; }
+                        var label = cluster.Label(node, db.Name);
+                        var name = $"{Cloud.SafeName(label)}_{job.DbType.ToUpperInvariant()}";
+                        if (MsSql.LogCheck(db.Name, logs.GetValueOrDefault(db.Name), job.DbType) is { } logIssue)
                         {
-                            // Tahmin: sıkıştırılmış SQL yedeği veri boyutunun yaklaşık yarısından küçüktür.
-                            if (job.DbType == "full" && sizes.GetValueOrDefault(db.Name) is > 0 and var dataBytes)
-                                foreach (var target in sameDisk)
-                                {
-                                    try { await RoomAsync(job, target, baseFolder, compress ? dataBytes / 2 : dataBytes, log, ct); }
-                                    catch (Exception e) when (!job.DeleteOldestWhenFull && e is not OperationCanceledException and not OutOfMemoryException)
-                                    {
-                                        log.Write($"  not: {target} hedefinde süresi dolan yedekler önceden silinemedi: {e.Message}");
-                                    }
-                                }
-                            await MsSql.BackupAsync(job, db, job.DbType, decision.CopyOnly || MsSql.IsAddedSystem(job, db.Name), path, progress.Percent, ct, compress);
-                            taken = true;
-                            file = await place.FindAsync(job, path, ct) ?? throw new BackupUnreachableException($"Yedek alındı ama bu bilgisayardan okunamıyor: {path}. {place.Unreadable}" +
-                                (IsSqlLog(job) ? " Log yedeği yalnızca o dosyadadır, silmeyin." : ""));
-                            if (job.LowImpact && db.Role == "SECONDARY" && await ReportRedoAsync(job, db.Name, log, ct)) restoreSkipped = true;
-                            progress.Stage("sqlverify", db.Name);
-                            log.Write($"[{db.Name}] RESTORE VERIFYONLY...");
-                            // Doğrulama yalnızca okur: bağlantı koparsa yedek baştan alınmaz, doğrulama yinelenir.
+                            if (logIssue.Fail)
+                            {
+                                log.Write($"[{name}] HATA: {logIssue.Message}");
+                                preErrors.Add($"{db.Name}: {logIssue.Message}");
+                                continue;
+                            }
+                            // Sistem veritabanının logu küçüktür ve log yedeği önerilmez; her gece uyarı verilmez.
+                            var minor = MsSql.IsAddedSystem(job, db.Name);
+                            log.Write($"  {(minor ? "not" : "uyarı")}: {db.Name} {logIssue.Message}");
+                            if (!minor) warnings = true;
+                        }
+                        if (db.InAg) log.Write($"  {db.Name}: Always On {db.AgName}, {node.Name}, rol {db.Role}" + (decision.CopyOnly ? ", COPY_ONLY" : ""));
+                        plan.Add((name, async () =>
+                        {
+                            var path = Path.Combine(dir, $"{name}_{stamp}.{(job.DbType == "log" ? "trn" : "bak")}");
+                            progress.Stage("sqlbackup", label);
+                            log.Write($"[{label}] SQL Server yedeği alınıyor ({job.DbType})...");
+                            var taken = false;
+                            var file = path;   // aynı dosyanın bu bilgisayardan okunduğu yol
                             try
                             {
-                                await SqlPatience.TryAsync(async () => { await MsSql.VerifyAsync(job, path, progress.Percent, ct); return true; },
-                                    db.Name + " doğrulaması", SqlPatience.Waits(job).Take(3).ToList(), log.Write, ct);
-                            }
-                            catch (InvalidOperationException e) when (IsSqlLog(job))
-                            {
-                                // Log yedeği bir daha alınamaz: doğrulanamadı diye silinmez, uyarıyla gönderilir.
-                                restoreSkipped = true;
-                                log.Write($"  uyarı: {db.Name} log yedeği doğrulanamadı, yine de gönderiliyor: {e.Message}");
-                            }
-                            if (job.DbRestoreTest && job.DbType == "full")
-                            {
-                                progress.Stage("sqlrestore", db.Name);
-                                log.Write($"[{db.Name}] geri yükleme sınavı ve DBCC CHECKDB...");
+                                // Tahmin: sıkıştırılmış SQL yedeği veri boyutunun yaklaşık yarısından küçüktür.
+                                if (job.DbType == "full" && sizes.GetValueOrDefault(db.Name) is > 0 and var dataBytes)
+                                    foreach (var target in sameDisk)
+                                    {
+                                        try { await RoomAsync(job, target, baseFolder, compress ? dataBytes / 2 : dataBytes, log, ct); }
+                                        catch (Exception e) when (!job.DeleteOldestWhenFull && e is not OperationCanceledException and not OutOfMemoryException)
+                                        {
+                                            log.Write($"  not: {target} hedefinde süresi dolan yedekler önceden silinemedi: {e.Message}");
+                                        }
+                                    }
+                                await MsSql.BackupAsync(node.Job, db, job.DbType, decision.CopyOnly || MsSql.IsAddedSystem(job, db.Name), path, progress.Percent, ct, compress);
+                                taken = true;
+                                file = await place.FindAsync(node.Job, path, ct) ?? throw new BackupUnreachableException($"Yedek alındı ama bu bilgisayardan okunamıyor: {path}. {place.Unreadable}" +
+                                    (IsSqlLog(job) ? " Log yedeği yalnızca o dosyadadır, silmeyin." : ""));
+                                if (job.LowImpact && db.Role == "SECONDARY" && await ReportRedoAsync(node.Job, db.Name, log, ct)) restoreSkipped = true;
+                                progress.Stage("sqlverify", label);
+                                log.Write($"[{label}] RESTORE VERIFYONLY...");
+                                // Doğrulama yalnızca okur: bağlantı koparsa yedek baştan alınmaz, doğrulama yinelenir.
                                 try
                                 {
-                                    log.Write(await MsSql.RestoreTestAsync(job, path, progress.Percent, ct)
-                                        ? $"[{db.Name}] geri yükleme ve CHECKDB temiz."
-                                        : $"[{db.Name}] geri yükleme temiz (master'ın kopyasında CHECKDB çalıştırılmaz: yedek sağlam olsa da hata verir).");
+                                    await SqlPatience.TryAsync(async () => { await MsSql.VerifyAsync(node.Job, path, progress.Percent, ct); return true; },
+                                        db.Name + " doğrulaması", SqlPatience.Waits(job).Take(3).ToList(), log.Write, ct);
                                 }
-                                catch (Microsoft.Data.SqlClient.SqlException e) when (!BackupHealth.IsCorruption(e))
+                                catch (InvalidOperationException e) when (IsSqlLog(job))
                                 {
-                                    // Disk veya yetki yetersizliği yedeğin bozuk olduğunu göstermez; yine de kullanıcı bilmeli.
+                                    // Log yedeği bir daha alınamaz: doğrulanamadı diye silinmez, uyarıyla gönderilir.
                                     restoreSkipped = true;
-                                    log.Write($"  uyarı: {db.Name} geri yükleme sınavı yapılamadı: {e.Message}");
+                                    log.Write($"  uyarı: {db.Name} log yedeği doğrulanamadı, yine de gönderiliyor: {e.Message}");
+                                }
+                                if (job.DbRestoreTest && job.DbType == "full")
+                                {
+                                    progress.Stage("sqlrestore", label);
+                                    log.Write($"[{label}] geri yükleme sınavı ve DBCC CHECKDB...");
+                                    try
+                                    {
+                                        log.Write(await MsSql.RestoreTestAsync(node.Job, path, progress.Percent, ct)
+                                            ? $"[{label}] geri yükleme ve CHECKDB temiz."
+                                            : $"[{label}] geri yükleme temiz (master'ın kopyasında CHECKDB çalıştırılmaz: yedek sağlam olsa da hata verir).");
+                                    }
+                                    catch (Microsoft.Data.SqlClient.SqlException e) when (!BackupHealth.IsCorruption(e))
+                                    {
+                                        // Disk veya yetki yetersizliği yedeğin bozuk olduğunu göstermez; yine de kullanıcı bilmeli.
+                                        restoreSkipped = true;
+                                        log.Write($"  uyarı: {db.Name} geri yükleme sınavı yapılamadı: {e.Message}");
+                                    }
                                 }
                             }
-                        }
-                        catch (Microsoft.Data.SqlClient.SqlException e) when (BackupHealth.IsCorruption(e))
-                        {
-                            TryDelete(file);
-                            throw new BackupCorruptException($"SQL Server yedeği bozuk, gönderilmedi: {e.Message}" + (IsSqlLog(job) ? BrokenChain : ""), e);
-                        }
-                        catch
-                        {
-                            // Alınmış log yedeği silinmez (iptal, doğrulama ya da bağlantı hatası): bekletilir, sonraki çalışmada gönderilir.
-                            if (taken && IsSqlLog(job)) PendingLogs.Rescue(job, file, log.Write);
-                            else TryDelete(file);
-                            throw;
-                        }
-                        var packed = compress;
-                        try { packed = compress || await MsSql.IsCompressedAsync(job, path, ct); }
-                        catch (Microsoft.Data.SqlClient.SqlException e) when (!ct.IsCancellationRequested) { log.Write($"  not: {db.Name} yedeğinin başlığı okunamadı: {e.Message}"); }
-                        return (file, packed);
-                    }));
+                            catch (Microsoft.Data.SqlClient.SqlException e) when (BackupHealth.IsCorruption(e))
+                            {
+                                TryDelete(file);
+                                throw new BackupCorruptException($"SQL Server yedeği bozuk, gönderilmedi: {e.Message}" + (IsSqlLog(job) ? BrokenChain : ""), e);
+                            }
+                            catch
+                            {
+                                // Alınmış log yedeği silinmez (iptal, doğrulama ya da bağlantı hatası): bekletilir, sonraki çalışmada gönderilir.
+                                if (taken && IsSqlLog(job)) PendingLogs.Rescue(job, file, log.Write);
+                                else TryDelete(file);
+                                throw;
+                            }
+                            var packed = compress;
+                            try { packed = compress || await MsSql.IsCompressedAsync(node.Job, path, ct); }
+                            catch (Microsoft.Data.SqlClient.SqlException e) when (!ct.IsCancellationRequested) { log.Write($"  not: {db.Name} yedeğinin başlığı okunamadı: {e.Message}"); }
+                            return (file, packed);
+                        }));
+                    }
                 }
                 break;
             }

@@ -68,6 +68,8 @@ public sealed class Job
     public List<string> DbNames { get; set; } = new();
     /// <summary>SQL Server tam yedeğinde sistem veritabanları (master, model, msdb) da alınır: oturumlar, SQL Agent işleri ve sunucu ayarları bunlardadır. Fark ve log işinde uygulanmaz.</summary>
     public bool DbSystem { get; set; } = true;
+    /// <summary>Adres bir Always On dinleyicisiyse gruptaki bütün sunucular yedeklenir: gruba girmeyen veritabanları bulundukları sunucudan alınır. Kapalı: yalnızca o an bağlanılan sunucu.</summary>
+    public bool DbAllServers { get; set; } = true;
     public string DbType { get; set; } = "full";      // full | diff | log
     public bool DbCopyOnly { get; set; } = true;
     public bool DbRestoreTest { get; set; }   // Yedeği geçici veritabanına geri yükleyip CHECKDB çalıştır

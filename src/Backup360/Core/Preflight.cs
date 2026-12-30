@@ -203,39 +203,41 @@ public static class Preflight
         Task<T> Patient<T>(string what, Func<Task<T>> read) =>
             SqlPatience.TryAsync(read, what, waits ?? new[] { TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(60) }, _ => { }, ct);
 
-        var all = await Patient("veritabanı listesi", () => MsSql.ListAsync(job, ct));
-        var chosen = MsSql.SelectForBackup(job, all).ToList();
+        var cluster = await SqlCluster.OpenAsync(job, (what, read) => Patient(what, async () => { await read(); return true; }), ct);
+        if (cluster.Connected?.Place.MovedText(job, DateTime.Now) is { } moved) add("SQL Server sunucusu", Problems.Warning, moved);
+        if (cluster.Warnings.Count > 0) add(cluster.Many ? "Always On sunucuları" : "Eksik veritabanları", Problems.Warning, string.Join(" ", cluster.Warnings));
         if (!job.DbAll)
-            foreach (var missing in job.DbNames.Where(n => !all.Any(d => string.Equals(d.Name, n, StringComparison.OrdinalIgnoreCase))))
+            foreach (var missing in job.DbNames.Where(n => !cluster.Has(n)))
                 add(missing, Problems.Error, $"{missing}: veritabanı sunucuda bulunamadı; silinmiş ya da adı değişmiş olabilir.");
+        if (cluster.Blocked is { } blocked) { add("SQL yedek klasörü", Problems.Error, blocked); return; }
+        foreach (var (db, reason) in cluster.Failed) add(db, Problems.Error, $"{db}: {reason}");
+        foreach (var node in cluster.Nodes.Where(n => n.Unreadable == null && n.Chosen.Count > 0)) await CheckNodeAsync(job, cluster, node, add, ct);
+    }
 
+    private static async Task CheckNodeAsync(Job job, SqlCluster cluster, SqlNode node, Action<string, string, string> add, CancellationToken ct)
+    {
         var run = new List<DbInfo>();
-        foreach (var db in chosen)
+        foreach (var db in node.Chosen)
         {
-            var decision = AlwaysOn.Decide(db, job.DbType, job.DbAgPolicy, job.DbCopyOnly);
+            var decision = AlwaysOn.Decide(db, job.DbType, cluster.Many ? "current" : job.DbAgPolicy, job.DbCopyOnly);
             if (decision.Kind == DecisionKind.Run) run.Add(db);
             else if (decision.Kind != DecisionKind.Skip) add(db.Name, decision.Kind == DecisionKind.Fail ? Problems.Error : Problems.Warning, $"{db.Name}: {decision.Reason}");
         }
         if (run.Count == 0) return;
 
-        var dir = await Patient("yedek klasörü", () => MsSql.BackupFolderAsync(job, ct));
-        var place = await Patient("sunucu adı", () => SqlFolder.OpenAsync(job, dir, ct));
-        if (place.MovedText(job, DateTime.Now) is { } moved) add("SQL Server sunucusu", Problems.Warning, moved);
-        if (place.Missing(job, all) is { Count: > 0 } absent) add("Eksik veritabanları", Problems.Warning, place.MissingText(absent));
-        if (await place.WhyUnreadableAsync(job, ct) is { } unreadable) add("SQL yedek klasörü", Problems.Error, unreadable);
-        else if (!await Exists(place.ReadDir, ct))
-            add("SQL yedek klasörü", Problems.Error, $"SQL Server yedek klasörüne Backup360'tan ulaşılamıyor: {dir}. Klasör silinmiş, sürücüsü bağlı değil ya da bu Windows hesabının okuma izni yok.");
+        if (!await Exists(node.Place.ReadDir, ct))
+            add("SQL yedek klasörü" + (node.Connected ? "" : " " + node.Name), Problems.Error, $"SQL Server yedek klasörüne Backup360'tan ulaşılamıyor: {node.Place.ReadDir}. Klasör silinmiş, sürücüsü bağlı değil ya da bu Windows hesabının okuma izni yok.");
 
         try
         {
-            var denied = (await MsSql.DeniedBackupAsync(job, ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var denied = (await MsSql.DeniedBackupAsync(node.Job, ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var db in run.Where(d => denied.Contains(d.Name) && d.Role != "SECONDARY"))
                 add(db.Name, Problems.Error, $"{db.Name}: bağlanılan hesabın bu veritabanını yedekleme yetkisi yok. SQL Server'da hesaba db_backupoperator rolü verilmeli.");
         }
         catch (SqlException) { }   // yetki sorgulanamıyorsa tahminle alarm verilmez
 
         var logs = new Dictionary<string, MsSql.LogState>();
-        try { logs = await MsSql.LogStatesAsync(job, ct); }
+        try { logs = await MsSql.LogStatesAsync(node.Job, ct); }
         catch (SqlException) { }
         foreach (var db in run)
         {
