@@ -128,9 +128,10 @@ public sealed class SimulationWindow : WUI.FluentWindow
             if (d.Lowest < DiskSpace.LowFree) { line.Foreground = d.Lowest < 0 ? Fmt.Danger : Fmt.Warning; line.FontWeight = FontWeights.SemiBold; }
             _top.Children.Add(line);
         }
+        foreach (var u in r.Usage) _top.Children.Add(Small(Simulation.Describe(u)));
         _top.Children.Add(Small("Yedek alınmadı, hiçbir dosya silinmedi. Boyutlar son yedeklerden alınır; ~ ile yazılanlar tahmindir."));
         _rows.ItemsSource = r.Rows.Select(x => new Line(x.Step, x.What, x.Bytes is { } b ? (x.Estimated ? "~" : "") + Simulation.Size(b) : "", x.FreeAfter is { } f ? Simulation.Size(f) : "",
-            x.Detail, Tone(x.Level), x.Level switch { "error" => "✕", "warning" => "!", _ => "✓" })).ToList();
+            x.Detail, x.Level == "ok" && x.Step == Simulation.RoomStep ? Fmt.Warning : Tone(x.Level), x.Level switch { "error" => "✕", "warning" => "!", _ => x.Step is "Sil" or Simulation.RoomStep ? "−" : "✓" })).ToList();
         _rows.Visibility = Visibility.Visible;
         _copy.IsEnabled = true;
     }

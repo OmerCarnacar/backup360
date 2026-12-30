@@ -5,13 +5,16 @@ using Microsoft.Data.SqlClient;
 
 namespace Backup360.Core;
 
-/// <summary>Simülasyonun tek işlemi. FreeAfter: işlemden sonra hedefte kalan yer, geçici dosyalar sayılmadan. Step: "Kontrol", "Sil", "Yedekle" ya da "Not". Level: ok | warning | error.</summary>
+/// <summary>Simülasyonun tek işlemi. FreeAfter: işlemden sonra hedefte kalan yer, geçici dosyalar sayılmadan. Step: "Kontrol", "Sil", "Yer aç", "Yedekle", "Öneri" ya da "Not". Level: ok | warning | error.</summary>
 public sealed record SimRow(string Step, string What, long? Bytes, bool Estimated, long? FreeAfter, string Detail, string Level);
 
 /// <summary>Bir diskin çalışma boyunca durumu. LowestAt: en az boş yerin kaldığı işlem.</summary>
 public sealed record SimDisk(string Root, string Use, long FreeNow, long Lowest, string LowestAt, long FreeAfter);
 
-public sealed record SimResult(string Job, DateTime At, string Level, string Verdict, IReadOnlyList<SimRow> Rows, IReadOnlyList<SimDisk> Disks, int Items, long Bytes, double Seconds)
+/// <summary>İşin bir hedefteki yedeklerinin kapladığı yer, çalışmadan önce ve sonra. PerDay: tam yedeklerin günlük büyümesi.</summary>
+public sealed record SimUsage(string Target, int Files, long Bytes, int FilesAfter, long BytesAfter, long? PerDay);
+
+public sealed record SimResult(string Job, DateTime At, string Level, string Verdict, IReadOnlyList<SimRow> Rows, IReadOnlyList<SimDisk> Disks, int Items, long Bytes, double Seconds, IReadOnlyList<SimUsage> Usage)
 {
     /// <summary>Panoya kopyalanan düz metin.</summary>
     public string ToText()
@@ -20,6 +23,7 @@ public sealed record SimResult(string Job, DateTime At, string Level, string Ver
         text.AppendLine($"Simülasyon: {Job} · {At.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture)} çalışması · yedek alınmadı, hiçbir dosya silinmedi");
         text.AppendLine(Verdict);
         foreach (var d in Disks) text.AppendLine(Simulation.Describe(d));
+        foreach (var u in Usage) text.AppendLine(Simulation.Describe(u));
         text.AppendLine();
         foreach (var r in Rows)
             text.AppendLine($"{r.Step,-8} {(r.Level == "error" ? "HATA " : r.Level == "warning" ? "uyarı " : "")}{r.What}" + (r.Bytes is { } b ? $" · {(r.Estimated ? "~" : "")}{Simulation.Size(b)}" : "") +
@@ -39,6 +43,18 @@ public static class Simulation
     /// <summary>Hiç yedeği olmayan klasörlerin boyutunu ölçmeye ayrılan toplam süre.</summary>
     private static readonly TimeSpan ScanLimit = TimeSpan.FromSeconds(8);
 
+    /// <summary>İş düzenleme ekranındaki kutunun adı.</summary>
+    public const string Option = "Hedef diskte yer kalmazsa en eski yedekleri sırayla sil";
+    /// <summary>Yer yetmediği için yapılan silme.</summary>
+    public const string RoomStep = "Yer aç";
+
+    private static Job With(Job job)
+    {
+        var copy = System.Text.Json.JsonSerializer.Deserialize<Job>(System.Text.Json.JsonSerializer.Serialize(job))!;
+        copy.DeleteOldestWhenFull = true;
+        return copy;
+    }
+
     private sealed record Unit(string Name, long Size, bool Estimated, bool Unknown, long Raw, string? RawDir, long Room, string Detail);
 
     public static string Size(long bytes)
@@ -52,13 +68,15 @@ public static class Simulation
     public static string Describe(SimDisk d) =>
         $"{d.Root} ({d.Use}): şimdi {Size(d.FreeNow)} boş, en az {(d.Lowest < 0 ? $"{Size(-d.Lowest)} eksik" : Size(d.Lowest))}{(d.LowestAt.Length > 0 ? $" ({d.LowestAt})" : "")}, bitince {Size(d.FreeAfter)}";
 
+    public static string Describe(SimUsage u) =>
+        $"{u.Target} hedefinde bu işin yedekleri: şimdi {Size(u.Bytes)} ({u.Files} dosya), bitince {Size(u.BytesAfter)} ({u.FilesAfter} dosya)" + (BackupUsage.Growth(u.PerDay) is { Length: > 0 } g ? $" · yedekler {g}" : "");
+
     /// <param name="measure">Testler içindir: klasörün diski ve boş alanı.</param>
     public static async Task<SimResult> RunAsync(Job job, DateTime now, CancellationToken ct, Action<string>? stage = null, Func<string, (string Root, long Free)?>? measure = null)
     {
         measure ??= path => DiskSpace.Measure(path) is { } m ? (m.Root, m.Free) : null;
         var at = Preflight.Upcoming(job, now) ?? now;
         var rows = new List<SimRow>();
-        var disks = new Disks(measure);
 
         stage?.Invoke("Bağlantılar ve yetkiler denetleniyor");
         var (issues, cluster) = await Preflight.InspectAsync(job, now, ct);
@@ -67,7 +85,7 @@ public static class Simulation
 
         stage?.Invoke("Hedefteki yedekler okunuyor");
         var folder = Cloud.JobFolder(job);
-        var targets = new List<Target>();
+        var stock = new List<(string Name, string Root, List<(string Path, long Size)> Files)>();
         foreach (var name in job.Targets)
         {
             if (Cloud.LocalRoot(name) is not { } root)
@@ -75,16 +93,14 @@ public static class Simulation
                 rows.Add(new("Not", Cloud.TargetLabel(name), null, false, null, "Bulut hedefi: boş alan ve silinecek eski yedekler hesaba katılmaz.", "ok"));
                 continue;
             }
-            var target = new Target(name, folder, disks.Add(root, "hedef"));
-            targets.Add(target);
+            var files = new List<(string Path, long Size)>();
+            stock.Add((name, root, files));
             // Klasör henüz yoksa ilk yedektir; okunamıyorsa nedeni kontrollerde yazılıdır.
-            try { target.Files.AddRange((await Cloud.ListHashesAsync(name, folder, ct, readFiles: false)).Select(f => (f.Key, f.Value.Size))); }
+            try { files.AddRange((await Cloud.ListHashesAsync(name, folder, ct, readFiles: false)).Select(f => (f.Key, f.Value.Size))); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
 
         var archives = job.Mode is "archive" or "database" || (job.Mode == "dated" && job.DatedOutput != "folder");
-        if (archives) DeleteExpired(job, targets, at, rows);
-
         stage?.Invoke("Yedeklenecekler hesaplanıyor");
         var units = job.Mode switch
         {
@@ -99,12 +115,44 @@ public static class Simulation
         if (!archives && job.Mode == "dated" && (job.Keep > 0 || job.KeepDays > 0 || job.OnePerDay))
             rows.Add(new("Not", "Eski klasörler", null, false, null, "Klasör olarak gönderimde silinecek eski yedekler hesaplanmaz; gerçekte daha çok yer kalır.", "ok"));
 
-        Play(job, units, targets, disks, at, archives, rows);
+        // Aynı başlangıçtan yeniden hesaplanabilir: diskler bir kez ölçülür, hedefteki dosyaların kopyasıyla çalışılır.
+        var measured = new Dictionary<string, (string Root, long Free)?>(StringComparer.OrdinalIgnoreCase);
+        (List<SimDisk> Disks, List<SimRow> Rows, List<SimUsage> Usage) Try(Job as_)
+        {
+            var disks = new Disks(p => measured.TryGetValue(p, out var known) ? known : measured[p] = measure(p));
+            var targets = stock.Select(t => new Target(t.Name, folder, disks.Add(t.Root, "hedef"), t.Files)).ToList();
+            var steps = new List<SimRow>();
+            if (archives) DeleteExpired(as_, targets, at, steps);
+            Play(as_, units, targets, disks, at, archives, steps);
+            return (disks.All.Select(d => new SimDisk(d.Root, string.Join(", ", d.Uses), d.Start, d.Lowest, d.LowestAt, d.Free)).ToList(), steps,
+                archives ? stock.Zip(targets, (s, t) => new SimUsage(s.Name, s.Files.Count, s.Files.Sum(f => f.Size), t.Files.Count, t.Files.Sum(f => f.Size),
+                    BackupUsage.PerDay(BackupUsage.Of(job, s.Files).Values))).ToList() : new());
+        }
 
-        var bytes = units.Sum(u => u.Size);
-        var list = disks.All.Select(d => new SimDisk(d.Root, string.Join(", ", d.Uses), d.Start, d.Lowest, d.LowestAt, d.Free)).ToList();
+        // Öğenin şu an hedefte kapladığı yer ve büyümesi.
+        if (archives && stock.Count > 0)
+        {
+            var now_ = BackupUsage.Of(job, stock[0].Files);
+            units = units.Select(u => now_.TryGetValue(RunSteps.ItemKey(u.Name), out var use) ? u with
+            {
+                Detail = string.Join(" · ", new[] { u.Detail, $"şu an {use.Count} yedek, {Size(use.Total)}", BackupUsage.Growth(use.PerDay) }.Where(x => x.Length > 0)),
+            } : u).ToList();
+        }
+        var (list, played, usage) = Try(job);
         var (level, verdict) = Judge(job, rows, list, units);
-        return new SimResult(job.Name, at, level, verdict, rows, list, units.Count, bytes, Db.TypicalRunSeconds("job", job.Id));
+        if (archives && !job.DeleteOldestWhenFull && list.Any(d => d.Lowest < 0) && stock.Count > 0)
+        {
+            // Yer yetmiyor ve seçenek kapalı: açılsaydı hangi yedeklerin silineceği ve bunun yetip yetmeyeceği.
+            var (other, steps, _) = Try(With(job));
+            var extra = steps.Where(r => r.Step == RoomStep).ToList();
+            var fits = other.All(d => d.Lowest >= 0);
+            var what = extra.Count == 0 ? "silinebilecek eski yedek yok; her öğenin en yeni yedeği korunur" : $"{extra.Count} eski yedek silinir ({Size(extra.Sum(r => r.Bytes ?? 0))})";
+            rows.Add(new("Öneri", $"\"{Option}\" açılırsa", null, false, null, fits ? $"Yedek sığar: {what}. İşi Düzenle ile açıp seçebilirsiniz." : $"Yine sığmaz: {what}.", fits ? "ok" : "warning"));
+            if (fits) verdict += $" \"{Option}\" seçeneği açılırsa sığar.";
+        }
+        rows.AddRange(played);
+        var bytes = units.Sum(u => u.Size);
+        return new SimResult(job.Name, at, level, verdict, rows, list, units.Count, bytes, Db.TypicalRunSeconds("job", job.Id), usage);
     }
 
     // ---------------------------------------------------------------- kontroller
@@ -188,11 +236,11 @@ public static class Simulation
         }
     }
 
-    private sealed class Target(string name, string folder, Disk? disk)
+    private sealed class Target(string name, string folder, Disk? disk, IEnumerable<(string Path, long Size)> files)
     {
         public string Name { get; } = name;
         public Disk? Disk { get; } = disk;
-        public List<(string Path, long Size)> Files { get; } = new();
+        public List<(string Path, long Size)> Files { get; } = files.ToList();
         public HashSet<string> Raws { get; } = Cloud.RecordedRaws(name, folder);
 
         public (int Count, long Bytes) Delete(IReadOnlyCollection<string> paths)
@@ -211,19 +259,16 @@ public static class Simulation
             return Cloud.Expired(Files.Select(f => f.Path), key, job.Keep, job.KeepDays, at, job.OnePerDay, suffix, fulls);
         }
 
-        /// <summary>Yer yetmiyorsa gerçek çalışmanın sileceği yedekleri aynı sırayla siler.</summary>
-        public (int Count, long Bytes) MakeRoom(Job job, long need, DateTime at)
+        /// <summary>Yer yetmiyorsa gerçek çalışmanın sileceği yedekleri aynı sırayla, tek tek siler.</summary>
+        public void MakeRoom(Job job, long need, DateTime at, Action<string, long> deleted)
         {
-            if (Disk == null || !(job.DeleteOldestWhenFull || job.KeepDays > 0) || Disk.Free >= need + Cloud.RoomMargin) return default;
+            if (Disk == null || !(job.DeleteOldestWhenFull || job.KeepDays > 0) || Disk.Free >= need + Cloud.RoomMargin) return;
             var due = job.DeleteOldestWhenFull ? null : at.Date.AddDays(-job.KeepDays).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-            var (count, bytes) = (0, 0L);
             foreach (var path in Cloud.RoomOrder(Files, Raws, due, job.DeleteOldestWhenFull ? null : BackupRunner.RetentionSuffix(job)).Select(x => x.Path).ToList())
             {
                 if (Disk.Free >= need + Cloud.RoomMargin) break;
-                var (c, b) = Delete(new[] { path });
-                (count, bytes) = (count + c, bytes + b);
+                deleted(path, Delete(new[] { path }).Bytes);
             }
-            return (count, bytes);
         }
     }
 
@@ -257,17 +302,19 @@ public static class Simulation
         var sent = Parallel(job, targets);
         var keeps = WorkFolder.Chosen != null && WorkFolder.KeepDays > 0 && !job.Targets.Any(Cloud.IsLocalPath);
         var raw = units.Select(u => u.RawDir != null ? disks.Add(u.RawDir, "SQL Server yedek klasörü") : work).ToArray();
-        var freed = new (int Count, long Bytes)[units.Count];
         var stamp = at.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
         var dir = job.Mode != "archive" ? (job.Mode == "database" || job.UseDateFolder ? at.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : at.ToString("dd-MM-yyyy_HH_mm", CultureInfo.InvariantCulture)) + "/" : "";
         var formats = archives ? job.Formats : new List<string> { "" };
         bool Direct(Unit u) => job.RawSql && u.Raw > 0 && string.IsNullOrEmpty(job.PasswordEnc) && u.Size == u.Raw * formats.Count;
 
+        void Room(Target target, string item, long need, string when) => target.MakeRoom(job, need, at, (path, size) =>
+            rows.Add(new(RoomStep, Title(path), size, false, target.Disk!.Settled, $"{item} {when} yer yetmiyor ({Size(need)} gerekli): {(job.DeleteOldestWhenFull ? "en eski" : "süresi bugün dolan")} yedek silinir" + On(targets, target), "ok")));
+
         void Sql(int i)
         {
             if (i >= units.Count || units[i].Raw == 0) return;
             if (units[i].Room > 0)
-                foreach (var t in targets.Where(t => t.Disk != null && t.Disk == raw[i])) freed[i] = Sum(freed[i], t.MakeRoom(job, units[i].Room, at));
+                foreach (var t in targets.Where(t => t.Disk != null && t.Disk == raw[i])) Room(t, units[i].Name, units[i].Room, "SQL yedeği için");
             raw[i]?.Write(units[i].Raw, units[i].Name + " SQL yedeği", temporary: true);
         }
 
@@ -275,25 +322,30 @@ public static class Simulation
         {
             var u = units[i];
             var direct = Direct(u);
+            var free = (long?)null;
+            var replaced = new List<SimRow>();
             foreach (var target in targets)
                 foreach (var format in direct ? new List<string> { "" } : formats)
                 {
                     var size = direct ? u.Raw : u.Size / formats.Count;
-                    freed[i] = Sum(freed[i], target.MakeRoom(job, size, at));
+                    Room(target, u.Name, size, "hedefe yazılırken");
                     target.Disk?.Write(size, u.Name + " hedefe yazılırken");
+                    if (target == targets[0]) free = target.Disk?.Settled;
                     if (!archives) continue;
                     var extension = direct ? Formats.RawExtension(job) : Formats.Get(format).Extension;
                     target.Files.Add(($"{dir}{u.Name}_{stamp}.{extension}", size));
                     if (direct) target.Raws.Add($"{dir}{u.Name}_{stamp}.{extension}");
                     foreach (var key in Formats.RetentionKeys(job).Where(k => k.Split('|').Contains(extension)))
-                        freed[i] = Sum(freed[i], target.Delete(target.Expired(job, at, key)));
+                        foreach (var path in target.Expired(job, at, key))
+                        {
+                            var (_, size2) = target.Delete(new[] { path });
+                            replaced.Add(new("Sil", Title(path), size2, false, target.Disk?.Settled, $"{u.Name} yedeği yenilendi; saklama kuralı gereği önceki silinir" + On(targets, target), "ok"));
+                        }
                 }
             if (direct) raw[i]?.Release(u.Raw, temporary: true);
             else if (archives && !keeps) work?.Release(u.Size, temporary: true);
-            var free = targets.Count > 0 ? targets[0].Disk?.Settled : null;
-            var detail = u.Detail;
-            if (freed[i].Count > 0) detail += (detail.Length > 0 ? "; " : "") + $"eski {freed[i].Count} yedek silinir ({Size(freed[i].Bytes)})";
-            rows.Add(new("Yedekle", u.Name, u.Unknown ? null : u.Size, u.Estimated, free, detail, u.Unknown || free < 0 ? "warning" : "ok"));
+            rows.Add(new("Yedekle", u.Name, u.Unknown ? null : u.Size, u.Estimated, free, u.Detail, u.Unknown || free < 0 ? "warning" : "ok"));
+            rows.AddRange(replaced);
         }
 
         Sql(0);
@@ -318,7 +370,14 @@ public static class Simulation
         return targets.Count == job.Targets.Count ? 1 : workers + queue;
     }
 
-    private static (int, long) Sum((int Count, long Bytes) a, (int Count, long Bytes) b) => (a.Count + b.Count, a.Bytes + b.Bytes);
+    /// <summary>"2026-12-26/ERP_FULL_20261226-010003.7z" → "ERP_FULL · 26.12.2026 01:00".</summary>
+    private static string Title(string path)
+    {
+        var name = path[(path.LastIndexOf('/') + 1)..];
+        var m = System.Text.RegularExpressions.Regex.Match(name, @"^(?<item>.+)_(?<stamp>\d{8}-\d{6})\.[A-Za-z0-9.]+$");
+        return m.Success && DateTime.TryParseExact(m.Groups["stamp"].Value, "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var at)
+            ? $"{m.Groups["item"].Value} · {at.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture)}" : name;
+    }
 
     // ---------------------------------------------------------------- öğeler
 

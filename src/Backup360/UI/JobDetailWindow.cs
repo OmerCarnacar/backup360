@@ -383,11 +383,13 @@ public sealed class JobDetailWindow : WUI.FluentWindow
             _views.Clear();
             _shownRun = run.Id;
         }
+        var usage = BackupUsage.Read(_job);
         var ordered = items.OrderBy(i => i.Name == RunSteps.General ? 0 : 1).ThenBy(i => i.Start).ToList();
         for (var i = 0; i < ordered.Count; i++)
         {
             var item = ordered[i];
-            var key = ViewKey(item, running);
+            var space = SpaceText(item.Name, run.Bytes, usage, s, end);
+            var key = ViewKey(item, running) + "|" + space;
             FrameworkElement view;
             if (_views.TryGetValue(item.Name, out var known) && known.Key == key)
             {
@@ -397,7 +399,7 @@ public sealed class JobDetailWindow : WUI.FluentWindow
             else
             {
                 if (known.View != null) _steps.Children.Remove(known.View);
-                view = ItemView(item, running, out var tick);
+                view = ItemView(item, running, space, out var tick);
                 _views[item.Name] = (key, view, tick);
             }
             if (i < _steps.Children.Count && ReferenceEquals(_steps.Children[i], view)) continue;
@@ -423,7 +425,24 @@ public sealed class JobDetailWindow : WUI.FluentWindow
     public static string ViewKey(RunItem item, bool running) =>
         $"{item.Status}|{running}|{item.Start:O}|{item.Steps.Count}|{string.Join("\n", item.Steps.Select(x => x.Time.Ticks + (x.Error ? "!" : ":") + x.Text))}";
 
-    private FrameworkElement ItemView(RunItem item, bool running, out Action? tick)
+    /// <summary>
+    /// Öğenin adının yanındaki alan bilgisi: bu çalışmadaki yedeğinin boyutu, hedefteki bütün yedeklerinin toplamı ve günlük
+    /// büyümesi. "İş" satırında işin tamamı. Bilinmeyen parça yazılmaz (ör. o çalışmanın yedeği artık silinmişse boyutu).
+    /// </summary>
+    public static string SpaceText(string item, long runBytes, IReadOnlyDictionary<string, ItemUsage> usage, DateTime start, DateTime end)
+    {
+        var general = item == RunSteps.General;
+        var mine = general ? usage.Values.ToList() : usage.TryGetValue(item, out var one) ? new List<ItemUsage> { one } : new();
+        if (mine.Count == 0) return "";
+        var size = general ? runBytes : mine[0].SizeIn(start.AddMinutes(-1), end);
+        var parts = new List<string>();
+        if (size > 0) parts.Add(Simulation.Size(size));
+        parts.Add("toplam " + Simulation.Size(mine.Sum(u => u.Total)));
+        if (BackupUsage.Growth(BackupUsage.PerDay(mine)) is { Length: > 0 } growth) parts.Add(growth);
+        return string.Join(" · ", parts);
+    }
+
+    private FrameworkElement ItemView(RunItem item, bool running, string space, out Action? tick)
     {
         TextBlock? lastSpent = null;
         DateTime lastStepTime = default;
@@ -441,7 +460,9 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         var name = new StackPanel { Orientation = Orientation.Horizontal };
         name.Children.Add(new System.Windows.Shapes.Ellipse { Width = 9, Height = 9, Fill = color, Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center });
         name.Children.Add(new TextBlock { Text = item.Name, FontWeight = FontWeights.SemiBold, FontSize = 14 });
-        name.Children.Add(Muted($"   {item.Steps.Count} adım"));
+        name.Children.Add(Muted($"   {item.Steps.Count} adım" + (space.Length > 0 ? " · " + space : "")));
+        name.ClipToBounds = true;
+        if (space.Length > 0) name.ToolTip = "Bu çalışmadaki yedeğin boyutu, hedefteki bütün yedeklerinin kapladığı yer ve tam yedeğin günde ortalama büyümesi";
         header.Children.Add(name);
         var range = Muted($"{item.Start:HH:mm:ss} → {(item.Status == RunItem.Running ? "sürüyor" : item.End.ToString("HH:mm:ss"))}");
         Grid.SetColumn(range, 1);

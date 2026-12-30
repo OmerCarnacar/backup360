@@ -65,11 +65,14 @@ public class SimulationTests
         var disk = Assert.Single(sim.Disks);
         // Aynı içerik yeniden arşivlendi: diskte kalan yer de bayt bayt tutmalı.
         Assert.Equal(after.Values.Sum() - before.Values.Sum(), disk.FreeNow - disk.FreeAfter);
-        Assert.Equal(80_000, sim.Rows.Where(r => r.Step == "Sil").Sum(r => r.Bytes));
+        // Baştaki silmeler güne göre toplanır, sonrakiler tek tek yazılır: hepsinin toplamı gerçekte silinenlerdir.
+        Assert.Equal(before.Where(f => !after.ContainsKey(f.Key)).Sum(f => f.Value), sim.Rows.Where(r => r.Step == "Sil").Sum(r => r.Bytes));
         Assert.True(disk.Lowest < disk.FreeAfter);
-        Assert.Equal(disk.FreeAfter, sim.Rows.Last(r => r.Step == "Yedekle").FreeAfter);
+        var use = Assert.Single(sim.Usage);
+        Assert.Equal((before.Count, before.Values.Sum(), after.Count, after.Values.Sum()), (use.Files, use.Bytes, use.FilesAfter, use.BytesAfter));
+        Assert.Equal(disk.FreeAfter, sim.Rows[^1].FreeAfter);
         // Satırlar ara dosyaları saymaz: her öğeden sonra yalnızca hedefte kalıcı değişen yer görünür.
-        Assert.All(sim.Rows.Where(r => r.Step == "Yedekle"), r => Assert.True(r.FreeAfter >= disk.FreeAfter - after.Values.Sum() && r.FreeAfter > disk.Lowest));
+        Assert.All(sim.Rows.Where(r => r.Step == "Yedekle"), r => Assert.True(r.FreeAfter > disk.Lowest));
     }
 
     [Fact]
@@ -104,10 +107,81 @@ public class SimulationTests
         // Geçici klasör başka diskte; hedefte 50.000 bayta yer var, ama son yedek 100.000 bayt.
         Db.Exec("UPDATE backup_files SET size=100000 WHERE path LIKE $p", ("$p", $"{DateTime.Now.AddDays(-1):yyyy-MM-dd}%"));
         var sim = await Simulation.RunAsync(job, DateTime.Now, default, measure: p => p.StartsWith(s.Cloud1, StringComparison.OrdinalIgnoreCase) ? ("E:\\", free) : ("D:\\", 100 * Gb));
-        var row = Assert.Single(sim.Rows, r => r.Step == "Yedekle");
-        Assert.Contains("eski 1 yedek silinir", row.Detail);
-        Assert.Equal(free + 50_000 - 100_000, row.FreeAfter);
+        // Silme ayrı bir işlemdir ve yazmadan önce gelir; yalnızca en eski yedek silinir.
+        var steps = sim.Rows.Where(r => r.Step is Simulation.RoomStep or "Yedekle").ToList();
+        Assert.Equal(new[] { Simulation.RoomStep, "Yedekle" }, steps.Select(r => r.Step));
+        Assert.StartsWith($"Muhasebe · {DateTime.Now.AddDays(-4):dd.MM.yyyy}", steps[0].What);
+        Assert.Contains("hedefe yazılırken yer yetmiyor", steps[0].Detail);
+        Assert.Equal((free + 50_000, free + 50_000 - 100_000), (steps[0].FreeAfter, steps[1].FreeAfter));
         Assert.Equal(4, Files(s.Cloud1).Count);
+    }
+
+    [Fact]
+    public async Task Tells_whether_deleting_the_oldest_would_make_it_fit()
+    {
+        using var s = new Sandbox();
+        var job = Folders(s);
+        (job.KeepDays, job.OnePerDay, job.ItemsOff) = (0, false, new() { "Arsiv", "_KokDosyalar" });
+        Db.Save(job);
+        foreach (var days in new[] { 3, 2, 1 }) foreach (var item in new[] { "Muhasebe", "Stok" }) Old(job, s.Cloud1, item, days, 50_000);
+        Func<string, (string, long)?> Free(long free) => p => p.StartsWith(s.Cloud1, StringComparison.OrdinalIgnoreCase) ? ("E:\\", free) : ("D:\\", 100 * Gb);
+
+        // Bir öğeye yer var, ikincisi sığmaz. Seçenek kapalıyken hiçbir yedek silinmez, açılırsa ne olacağı yazılır.
+        var sim = await Simulation.RunAsync(job, DateTime.Now, default, measure: Free(60_000));
+        Assert.Equal("error", sim.Level);
+        Assert.EndsWith("seçeneği açılırsa sığar.", sim.Verdict);
+        Assert.DoesNotContain(sim.Rows, r => r.Step == Simulation.RoomStep);
+        Assert.Contains("eski yedek silinir", Assert.Single(sim.Rows, r => r.Step == "Öneri").Detail);
+
+        job.DeleteOldestWhenFull = true;
+        sim = await Simulation.RunAsync(job, DateTime.Now, default, measure: Free(60_000));
+        Assert.NotEqual("error", sim.Level);
+        Assert.DoesNotContain(sim.Rows, r => r.Step == "Öneri");
+        // İlk öğe yazılana dek onun son yedeği korunur; yenisi yazılınca bir önceki de yer açmak için silinebilir.
+        var steps = sim.Rows.Where(r => r.Step is Simulation.RoomStep or "Yedekle").Select(r => r.What).ToList();
+        var written = steps.IndexOf("Muhasebe");
+        var last = $"{DateTime.Now.AddDays(-1):dd.MM.yyyy}";
+        Assert.DoesNotContain(steps.Take(written), x => x.Contains(last));
+        Assert.Contains(steps.Skip(written), x => x.StartsWith("Muhasebe · " + last, StringComparison.Ordinal));
+        Assert.DoesNotContain(steps, x => x.StartsWith("Stok · " + last, StringComparison.Ordinal));
+        Assert.Equal(6, Files(s.Cloud1).Count);
+
+        // Eski yedeklerin hepsi silinse de yetmiyorsa bu da söylenir.
+        job.DeleteOldestWhenFull = false;
+        Db.Exec("UPDATE backup_files SET size=$s", ("$s", 10 * Gb));
+        sim = await Simulation.RunAsync(job, DateTime.Now, default, measure: Free(60_000));
+        Assert.StartsWith("Yine sığmaz", Assert.Single(sim.Rows, r => r.Step == "Öneri").Detail);
+        Assert.DoesNotContain("açılırsa", sim.Verdict);
+    }
+
+    [Fact]
+    public void Occupied_space_and_daily_growth_come_from_the_kept_backups()
+    {
+        using var s = new Sandbox();
+        var job = new Job { Name = "Gece", Mode = "database", DbServer = "SUNUCU1", Formats = new() { "7z" }, Targets = { "gdrive" } };
+        Db.Save(job);
+        var mb = 1 << 20;
+        void Add(string target, string path, long size) => Db.RecordBackup(target, "Backup360/Gece", path, job.Id, job.Name, size, "a");
+        foreach (var target in new[] { "gdrive", "nas" })
+        {
+            Add(target, "2026-12-27/ERP_FULL_20261227-010000.7z", 1000L * mb);
+            Add(target, "2026-12-28/ERP_FULL_20261228-010000.7z", 1015L * mb);
+            Add(target, "2026-12-30/ERP_FULL_20261230-010000.7z", 1060L * mb);
+            Add(target, "2026-12-30/Stok_FULL_20261230-010000.7z", 10L * mb);
+        }
+        var usage = BackupUsage.Read(job);   // iki hedefteki kopyalar iki kez sayılmaz
+        Assert.Equal((3, 3075L * mb, 20L * mb), (usage["ERP"].Count, usage["ERP"].Total, usage["ERP"].PerDay));
+        Assert.Null(usage["Stok"].PerDay);   // tek yedekten büyüme çıkmaz
+        var (start, end) = (new DateTime(2026, 12, 30, 0, 59, 50), new DateTime(2026, 12, 30, 2, 0, 0));
+        Assert.Equal("1 GB · toplam 3 GB · günde +20 MB", UI.JobDetailWindow.SpaceText("ERP", 0, usage, start, end));
+        Assert.Equal("10 MB · toplam 10 MB", UI.JobDetailWindow.SpaceText("Stok", 0, usage, start, end));
+        Assert.Equal("1 GB · toplam 3 GB · günde +20 MB", UI.JobDetailWindow.SpaceText(RunSteps.General, 1070L * mb, usage, start, end));
+        Assert.Equal("toplam 3 GB · günde +20 MB", UI.JobDetailWindow.SpaceText("ERP", 0, usage, start.AddDays(-5), end.AddDays(-5)));   // yedeği silinmiş eski çalışma
+        Assert.Equal("", UI.JobDetailWindow.SpaceText("Yok", 0, usage, start, end));
+        Assert.Equal(("büyüme yok", "günde −5 MB", ""), (BackupUsage.Growth(1000), BackupUsage.Growth(-5L * mb), BackupUsage.Growth(null)));
+
+        job.DbType = "log";   // log yedeğinin boyutu büyüme sayılmaz
+        Assert.Null(BackupUsage.Of(job, new[] { ("2026-12-27/ERP_LOG_20261227-010000.7z", 5L), ("2026-12-30/ERP_LOG_20261230-010000.7z", 9L) })["ERP"].PerDay);
     }
 
     [Fact]

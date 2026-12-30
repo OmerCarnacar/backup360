@@ -258,6 +258,7 @@ public class ScreenTests
                 $"{DateTime.Now:yyyy-MM-dd} 02:09:58  [Satis.7z] sıkıştırılıyor...",
             });
             Db.RecordBackup("gdrive", "Backup360", "Muhasebe_20261209-020002.7z", job.Id, job.Name, 851_000_000, "abc");
+            for (var ago = 0; ago < 4; ago++) Db.RecordBackup("gdrive", "Backup360", $"{(job.Mode == "database" ? "Satis_FULL" : "Satis")}_{DateTime.Now.AddDays(-ago):yyyyMMdd}-020950.7z", job.Id, job.Name, 940_000_000 - ago * 12_000_000, "abc");
             Shot(new JobDetailWindow(job, "Pano"), "is-pano.png", null, 2500);
             Shot(new JobDetailWindow(job, "Adım adım"), "is-ayrinti.png", null, 1500);
             {
@@ -267,13 +268,14 @@ public class ScreenTests
                     new("Kontrol", "Windows görevi", null, false, null, "Zamanında başlayacak.", "ok"),
                     new("Kontrol", "Veritabanı sunucusu", null, false, null, "Bağlanılıyor; yedekleme yetkisi ve yedek klasörü uygun.", "ok"),
                     new("Kontrol", @"Hedef Yerel: E:\YEDEK", null, false, null, "Yazılabiliyor.", "ok"),
-                    new("Sil", "26.12.2026 yedekleri", 93 * gb, false, 213 * gb, "27 dosya, saklama süresi dolduğu için yeni yedekten önce silinir", "ok"),
-                    new("Yedekle", "ERP_FULL", 62 * gb, false, 151 * gb, "SUNUCU1 sunucusundan", "ok"),
+                    new("Sil", "26.12.2026 yedekleri", 32 * gb, false, 152 * gb, "27 dosya, saklama süresi dolduğu için yeni yedekten önce silinir", "ok"),
+                    new(Simulation.RoomStep, "ERP_FULL · 27.12.2026 01:00", 61 * gb, false, 213 * gb, "ERP_FULL SQL yedeği için yer yetmiyor (62 GB gerekli): en eski yedek silinir", "ok"),
+                    new("Yedekle", "ERP_FULL", 62 * gb, false, 151 * gb, "SUNUCU1 sunucusundan · şu an 4 yedek, 246 GB · günde +210 MB", "ok"),
                     new("Yedekle", "Muhasebe_FULL", 23 * gb, false, 128 * gb, "SUNUCU1 sunucusundan", "ok"),
                     new("Yedekle", "Stok_FULL", 4 * gb, true, 124 * gb, "SUNUCU2 sunucusundan; daha önce yedeği yok, tahmin", "ok"),
                 };
                 Shot(new SimulationWindow(job, new SimResult(job.Name, DateTime.Today.AddDays(1).AddHours(1), "ok", "Yedek sığar. Engel bulunmadı.", rows,
-                    new[] { new SimDisk(@"E:\", "hedef, geçici klasör, SQL Server yedek klasörü", 120 * gb, 41 * gb, "ERP_FULL arşivlenirken", 124 * gb) }, 3, 89 * gb, 4164)), "simulasyon.png", null, 1200);
+                    new[] { new SimDisk(@"E:\", "hedef, geçici klasör, SQL Server yedek klasörü", 120 * gb, 41 * gb, "ERP_FULL arşivlenirken", 124 * gb) }, 3, 89 * gb, 4164, new[] { new SimUsage(@"E:\YEDEK", 81, 280 * gb, 84, 276 * gb, 300L << 20) })), "simulasyon.png", null, 1200);
             }
             {
                 // Veritabanı boyutları: veri ve log silindirleri, günlük büyüme.
