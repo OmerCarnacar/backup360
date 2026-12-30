@@ -1,3 +1,11 @@
+## 2026.12.30.0955
+
+### Eklendi
+- Simülasyon, hedefte yer yetmediğinde silinecek her eski yedeği "Yer aç" adıyla ayrı bir işlem olarak gösterir: hangi yedek, ne kadar yer açılır, sonra ne kadar boş kalır. Saklama kuralı gereği yedekten sonra silinenler de ayrı satırdadır
+- Yer yetmiyor ve "Hedef diskte yer kalmazsa en eski yedekleri sırayla sil" seçeneği kapalıysa simülasyon, seçenek açılırsa yedeğin sığıp sığmayacağını ve kaç eski yedeğin silineceğini yazar
+- İş ayrıntısındaki "Adım adım" listesinde her öğenin yanında o çalışmadaki yedeğinin boyutu, hedefteki bütün yedeklerinin kapladığı yer ve günlük büyümesi yazar; "İş" satırı işin tamamını gösterir. Simülasyon da işin yedeklerinin şimdi ve bitince kaplayacağı yeri gösterir
+- Günlük büyüme, hedefte duran en eski ve en yeni tam yedeğin farkından hesaplanır; tek yedeği olan öğelerde, log ve fark yedeklerinde yazılmaz
+
 ## 2026.12.30.0922
 
 ### Eklendi
