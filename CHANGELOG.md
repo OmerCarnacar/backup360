@@ -1,3 +1,9 @@
+## 2026.12.30.0922
+
+### Eklendi
+- Simülasyon: iş ayrıntısındaki "Simülasyon" düğmesi, sıradaki çalışmayı yedek almadan ve hiçbir yedeği silmeden işlem işlem hesaplar. Kontrolleri (Windows görevi, kaynaklar, SQL Server bağlantısı ve yetkileri, hedefe yazma), silinecek eski yedekleri, yazılacak dosyaları ve her öğeden sonra diskte kalan yeri gösterir; yedek sığmıyorsa hangi öğede ne kadar yer eksik kalacağını yazar
+- Simülasyonun silme kararları gerçek yedeğin kullandığı kurallardan, boyutları öğelerin son yedeklerinden alınır; hiç yedeği olmayan öğenin boyutu tahmindir ve ~ ile gösterilir. Bulut hedeflerinde boş alan hesaplanmaz; eşitleme ve birebir gönderim işlerinde yalnızca kontroller yapılır
+
 ## 2026.12.30.0854
 
 ### Eklendi
