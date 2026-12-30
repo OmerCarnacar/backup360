@@ -72,9 +72,11 @@ public sealed class JobDetailWindow : WUI.FluentWindow
         var commands = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
         _run.Click += (_, _) => Ui.Guard(RunOrStopAsync);
         var edit = new WUI.Button { Content = "Düzenle", Icon = Ui.Symbol(WUI.SymbolRegular.Edit24), Margin = new Thickness(0, 0, 8, 0) };
-        var link = new WUI.Button { Content = "Başka işe bağla", Icon = Ui.Symbol(WUI.SymbolRegular.Flow20), ToolTip = "Bu iş bitince başka bir iş ya da SQL bakımı başlasın" };
+        var link = new WUI.Button { Content = "Başka işe bağla", Icon = Ui.Symbol(WUI.SymbolRegular.Flow20), ToolTip = "Bu iş bitince başka bir iş ya da SQL bakımı başlasın", Margin = new Thickness(0, 0, 8, 0) };
+        var simulate = new WUI.Button { Content = "Simülasyon", Icon = Ui.Symbol(WUI.SymbolRegular.Beaker24), ToolTip = "Yedek almadan dener: kontroller, silinecek eski yedekler, yazılacaklar ve diskte kalan yer" };
+        simulate.Click += (_, _) => new SimulationWindow(job) { Owner = this }.Show();
         link.Click += (_, _) => Ui.Guard(() => PlansPage.LinkAsync(job, this));
-        foreach (var b in new[] { _run, edit, link }) commands.Children.Add(b);
+        foreach (var b in new[] { _run, edit, link, simulate }) commands.Children.Add(b);
         titles.Children.Add(commands);
         ShowRunButton();
         head.Children.Add(titles);

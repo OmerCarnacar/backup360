@@ -261,6 +261,21 @@ public class ScreenTests
             Shot(new JobDetailWindow(job, "Pano"), "is-pano.png", null, 2500);
             Shot(new JobDetailWindow(job, "Adım adım"), "is-ayrinti.png", null, 1500);
             {
+                var gb = 1L << 30;
+                var rows = new List<SimRow>
+                {
+                    new("Kontrol", "Windows görevi", null, false, null, "Zamanında başlayacak.", "ok"),
+                    new("Kontrol", "Veritabanı sunucusu", null, false, null, "Bağlanılıyor; yedekleme yetkisi ve yedek klasörü uygun.", "ok"),
+                    new("Kontrol", @"Hedef Yerel: E:\YEDEK", null, false, null, "Yazılabiliyor.", "ok"),
+                    new("Sil", "26.12.2026 yedekleri", 93 * gb, false, 213 * gb, "27 dosya, saklama süresi dolduğu için yeni yedekten önce silinir", "ok"),
+                    new("Yedekle", "ERP_FULL", 62 * gb, false, 151 * gb, "SUNUCU1 sunucusundan", "ok"),
+                    new("Yedekle", "Muhasebe_FULL", 23 * gb, false, 128 * gb, "SUNUCU1 sunucusundan", "ok"),
+                    new("Yedekle", "Stok_FULL", 4 * gb, true, 124 * gb, "SUNUCU2 sunucusundan; daha önce yedeği yok, tahmin", "ok"),
+                };
+                Shot(new SimulationWindow(job, new SimResult(job.Name, DateTime.Today.AddDays(1).AddHours(1), "ok", "Yedek sığar. Engel bulunmadı.", rows,
+                    new[] { new SimDisk(@"E:\", "hedef, geçici klasör, SQL Server yedek klasörü", 120 * gb, 41 * gb, "ERP_FULL arşivlenirken", 124 * gb) }, 3, 89 * gb, 4164)), "simulasyon.png", null, 1200);
+            }
+            {
                 // Veritabanı boyutları: veri ve log silindirleri, günlük büyüme.
                 var gb = 1L << 30;
                 var now = DateTime.Now;

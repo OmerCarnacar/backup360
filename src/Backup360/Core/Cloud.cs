@@ -894,41 +894,8 @@ public static class Cloud
         if (Enough()) return Task.FromResult(0);
         return UseAsync(target, async r =>
         {
-            var pattern = new Regex(@"^(?:\d{4}-\d{2}-\d{2}/|\d{2}-\d{2}-\d{4}_\d{2}_\d{2}/)?(?<item>.+)_(?<stamp>\d{8}-\d{6})\.(?<ext>[A-Za-z0-9.]+)$", RegexOptions.CultureInvariant);
             var files = (await r.ListTreeAsync(folder, false, ct)).Where(i => !i.IsDir).ToList();
-            // Arşivlenmemiş SQL yedeği yalnızca bu hedefe gönderildiği kayıtlıysa bizimdir; aynı klasördeki başka .bak dosyalarına dokunulmaz.
-            var raws = Db.Query("SELECT path FROM backup_files WHERE target=$t AND base=$b AND (path LIKE '%.bak' OR path LIKE '%.trn')", x => x.GetString(0), ("$t", target), ("$b", folder))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            // Tam, fark ve log yedekleri aynı klasörde durur: en yeni tam yedekten sonraki loglar yer açmak için de silinmez.
-            var fulls = NewestFulls(files.Select(i => i.Path));
-            var candidates = files
-                .Select(i => (i.Path, i.Size, Match: pattern.Match(i.Path)))
-                .Where(x => x.Match.Success && (!Formats.IsRaw(x.Match.Groups["ext"].Value) || raws.Contains(x.Path)))
-                .Where(x => NeededFrom(x.Match.Groups["item"].Value, fulls) is not { } from || string.CompareOrdinal(x.Match.Groups["stamp"].Value, from) < 0)
-                .Select(x =>
-                {
-                    var (item, baseStamp) = Differential.Split(x.Match.Groups["item"].Value);
-                    var ext = x.Match.Groups["ext"].Value;
-                    return (x.Path, x.Size, Item: item + "." + ext, Stamp: x.Match.Groups["stamp"].Value, Base: baseStamp, Name: item, Raw: Formats.IsRaw(ext));
-                })
-                .ToList();
-            // Öğenin yedeği artık öbür türde (arşivli ya da arşivsiz) alınıyorsa bu türün en yenisi de eski bir yedektir.
-            bool Superseded(string name, bool raw, string stamp) => candidates.Any(x => x.Raw != raw && string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase) && string.CompareOrdinal(x.Stamp, stamp) > 0);
-            var ordered = candidates
-                .Where(x => itemSuffix == null || Regex.IsMatch(x.Item, Regex.Escape(itemSuffix) + @"\.[A-Za-z0-9.]+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-                .GroupBy(x => x.Item, StringComparer.OrdinalIgnoreCase)
-                .SelectMany(g =>
-                {
-                    var list = g.OrderByDescending(x => x.Stamp, StringComparer.Ordinal).ToList();
-                    var first = raws.Count > 0 && Superseded(list[0].Name, list[0].Raw, list[0].Stamp) ? 0 : 1;
-                    var drop = new HashSet<int>(Enumerable.Range(first, Math.Max(0, list.Count - first))
-                        .Where(i => lastDue == null || string.CompareOrdinal(list[i].Stamp[..8], lastDue) <= 0));
-                    Differential.ProtectBases(list.Select(x => (x.Stamp, x.Base)).ToList(), drop);
-                    return drop.Select(i => list[i]);
-                })
-                // En eski zincir önce; zincirin içinde fark yedekleri tam yedekten önce silinir.
-                .OrderBy(x => x.Base ?? x.Stamp, StringComparer.Ordinal).ThenBy(x => x.Base == null ? 1 : 0).ThenBy(x => x.Stamp, StringComparer.Ordinal)
-                .ToList();
+            var ordered = RoomOrder(files.Select(i => (i.Path, i.Size)).ToList(), RecordedRaws(target, folder), lastDue, itemSuffix);
 
             var deleted = new List<string>();
             foreach (var x in ordered)
@@ -945,6 +912,51 @@ public static class Cloud
                 log?.Invoke($"  uyarı: {target} hedefinde yer yetmiyor: {need / 1073741824.0:0.##} GB gerekiyor, {(Free() ?? 0) / 1073741824.0:0.##} GB boş. Silinebilecek eski yedek kalmadı; her öğenin en yeni yedeği korunur.");
             return deleted.Count;
         }, ct);
+    }
+
+    private static readonly Regex AnyBackup = new Regex(@"^(?:\d{4}-\d{2}-\d{2}/|\d{2}-\d{2}-\d{4}_\d{2}_\d{2}/)?(?<item>.+)_(?<stamp>\d{8}-\d{6})\.(?<ext>[A-Za-z0-9.]+)$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Bu hedefe gönderildiği kayıtlı, arşivlenmemiş SQL yedekleri. Yalnızca bunlar bizimdir; aynı klasördeki başka .bak dosyalarına dokunulmaz.
+    /// </summary>
+    public static HashSet<string> RecordedRaws(string target, string folder) =>
+        Db.Query("SELECT path FROM backup_files WHERE target=$t AND base=$b AND (path LIKE '%.bak' OR path LIKE '%.trn')", x => x.GetString(0), ("$t", target), ("$b", folder))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Yer açmak için silinebilecek yedekler, silinme sırasıyla. Gerçek silme ve simülasyon aynı sırayı kullanır.</summary>
+    /// <param name="lastDue">Doluysa yalnızca damgası bu güne (yyyyMMdd) kadar olanlar.</param>
+    public static List<(string Path, long Size)> RoomOrder(IReadOnlyList<(string Path, long Size)> files, IReadOnlySet<string> raws, string? lastDue, string? itemSuffix)
+    {
+        // Tam, fark ve log yedekleri aynı klasörde durur: en yeni tam yedekten sonraki loglar yer açmak için de silinmez.
+        var fulls = NewestFulls(files.Select(i => i.Path));
+        var candidates = files
+            .Select(i => (i.Path, i.Size, Match: AnyBackup.Match(i.Path)))
+            .Where(x => x.Match.Success && (!Formats.IsRaw(x.Match.Groups["ext"].Value) || raws.Contains(x.Path)))
+            .Where(x => NeededFrom(x.Match.Groups["item"].Value, fulls) is not { } from || string.CompareOrdinal(x.Match.Groups["stamp"].Value, from) < 0)
+            .Select(x =>
+            {
+                var (item, baseStamp) = Differential.Split(x.Match.Groups["item"].Value);
+                var ext = x.Match.Groups["ext"].Value;
+                return (x.Path, x.Size, Item: item + "." + ext, Stamp: x.Match.Groups["stamp"].Value, Base: baseStamp, Name: item, Raw: Formats.IsRaw(ext));
+            })
+            .ToList();
+        // Öğenin yedeği artık öbür türde (arşivli ya da arşivsiz) alınıyorsa bu türün en yenisi de eski bir yedektir.
+        bool Superseded(string name, bool raw, string stamp) => candidates.Any(x => x.Raw != raw && string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase) && string.CompareOrdinal(x.Stamp, stamp) > 0);
+        return candidates
+            .Where(x => itemSuffix == null || Regex.IsMatch(x.Item, Regex.Escape(itemSuffix) + @"\.[A-Za-z0-9.]+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            .GroupBy(x => x.Item, StringComparer.OrdinalIgnoreCase)
+            .SelectMany(g =>
+            {
+                var list = g.OrderByDescending(x => x.Stamp, StringComparer.Ordinal).ToList();
+                var first = raws.Count > 0 && Superseded(list[0].Name, list[0].Raw, list[0].Stamp) ? 0 : 1;
+                var drop = new HashSet<int>(Enumerable.Range(first, Math.Max(0, list.Count - first))
+                    .Where(i => lastDue == null || string.CompareOrdinal(list[i].Stamp[..8], lastDue) <= 0));
+                Differential.ProtectBases(list.Select(x => (x.Stamp, x.Base)).ToList(), drop);
+                return drop.Select(i => list[i]);
+            })
+            // En eski zincir önce; zincirin içinde fark yedekleri tam yedekten önce silinir.
+            .OrderBy(x => x.Base ?? x.Stamp, StringComparer.Ordinal).ThenBy(x => x.Base == null ? 1 : 0).ThenBy(x => x.Stamp, StringComparer.Ordinal)
+            .Select(x => (x.Path, x.Size)).ToList();
     }
 
     /// <summary>İşin hedefteki klasörü. Alt klasörleri ayrı gönderen iş, kendi adını taşıyan klasöre doğrudan yazar.</summary>

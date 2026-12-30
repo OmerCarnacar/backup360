@@ -135,7 +135,20 @@ public static class Preflight
         return $"Son kontrol {when}: {r.Jobs.Count} iş denetlendi, {r.Issues.Count} sorun bulundu:" + string.Concat(r.Issues.Select(i => $"\n• {i.JobName}: {i.Message}"));
     }
 
-    private static async Task<List<PreflightIssue>> CheckAsync(Job job, Dictionary<string, (DateTime? Next, DateTime? Last)> times, IReadOnlyList<TimeSpan>? sqlWaits, CancellationToken ct)
+    /// <summary>Tek işi hemen denetler, Sorunlar'a hiçbir şey yazmaz. SQL Server işinde bağlanılan sunucuları da döndürür (bağlanılamadıysa null).</summary>
+    public static async Task<(List<PreflightIssue> Issues, SqlCluster? Cluster)> InspectAsync(Job job, DateTime now, CancellationToken ct)
+    {
+        var times = new Dictionary<string, (DateTime? Next, DateTime? Last)>();
+        if (Upcoming(job, now) != null)
+            try { times = await TaskPlanner.ReadTimesAsync(); }
+            catch (Exception e) when (e is not OutOfMemoryException and not OperationCanceledException) { }
+        SqlCluster? cluster = null;
+        var issues = await CheckAsync(job, times, Array.Empty<TimeSpan>(), ct, c => cluster = c);
+        return (issues, cluster);
+    }
+
+    private static async Task<List<PreflightIssue>> CheckAsync(Job job, Dictionary<string, (DateTime? Next, DateTime? Last)> times, IReadOnlyList<TimeSpan>? sqlWaits, CancellationToken ct,
+        Action<SqlCluster>? opened = null)
     {
         var issues = new List<PreflightIssue>();
         void Add(string topic, string level, string message) => issues.Add(new PreflightIssue(job.Id, job.Name, topic, level, message));
@@ -155,7 +168,7 @@ public static class Preflight
         if (job.Mode == "database")
             try
             {
-                if (job.DbEngine == "mssql") await CheckSqlServerAsync(job, sqlWaits, Add, limit.Token);
+                if (job.DbEngine == "mssql") await CheckSqlServerAsync(job, sqlWaits, Add, limit.Token, opened);
                 else if (job.DbEngine == "mysql") await MySqlEngine.ListAsync(job, limit.Token);
                 else if (job.DbEngine == "postgres") await PostgresEngine.ListAsync(job, limit.Token);
             }
@@ -198,12 +211,13 @@ public static class Preflight
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return $"Hedefe yazılamıyor, yedek gönderilemez: {e.Message}"; }
     }
 
-    private static async Task CheckSqlServerAsync(Job job, IReadOnlyList<TimeSpan>? waits, Action<string, string, string> add, CancellationToken ct)
+    private static async Task CheckSqlServerAsync(Job job, IReadOnlyList<TimeSpan>? waits, Action<string, string, string> add, CancellationToken ct, Action<SqlCluster>? opened)
     {
         Task<T> Patient<T>(string what, Func<Task<T>> read) =>
             SqlPatience.TryAsync(read, what, waits ?? new[] { TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(60) }, _ => { }, ct);
 
         var cluster = await SqlCluster.OpenAsync(job, (what, read) => Patient(what, async () => { await read(); return true; }), ct);
+        opened?.Invoke(cluster);
         if (cluster.Connected?.Place.MovedText(job, DateTime.Now) is { } moved) add("SQL Server sunucusu", Problems.Warning, moved);
         if (cluster.Warnings.Count > 0) add(cluster.Many ? "Always On sunucuları" : "Eksik veritabanları", Problems.Warning, string.Join(" ", cluster.Warnings));
         if (!job.DbAll)
