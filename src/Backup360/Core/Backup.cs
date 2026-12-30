@@ -1295,6 +1295,13 @@ public static class BackupRunner
                 var dir = await Patient("yedek klasörü", () => MsSql.BackupFolderAsync(job, ct));
                 // Always On dinleyicisi yük devrinden sonra başka sunucuya bağlar; yedek o sunucunun diskine yazılır.
                 var place = await Patient("sunucu adı", () => SqlFolder.OpenAsync(job, dir, ct));
+                if (place.MovedText(job, DateTime.Now) is { } moved)
+                {
+                    log.Write("  uyarı: " + moved);
+                    warnings = true;
+                    notice ??= $"SQL Server artık {place.Host} sunucusunda çalışıyor; nedeni Sorunlar sayfasında.";
+                }
+                place.Seen(job, DateTime.Now);
                 if (await place.WhyUnreadableAsync(job, ct) is { } unreadable) throw new BackupUnreachableException(unreadable + " Yedek bu yüzden başlatılmadı.");
                 if (place.Share != null) log.Write($"  SQL Server şu an {place.Host} üzerinde, Backup360 {Environment.MachineName} üzerinde: yedekler {place.Share} yolundan okunacak.");
                 if (place.Missing(job, all) is { Count: > 0 } missingHere)

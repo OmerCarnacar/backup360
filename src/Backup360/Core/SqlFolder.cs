@@ -105,6 +105,31 @@ public sealed class SqlFolder
         $"SQL Server şu an {Host} üzerinde çalışıyor, Backup360 ise {Environment.MachineName} üzerinde. Yedek {Host} sunucusunun kendi {Dir} klasörüne yazılır ve buradan okunamaz." +
         $" Bu Windows hesabına {AdminShare(Host, Dir)} yolu için erişim verin, işteki yedek klasörüne iki sunucunun da yazabildiği bir ağ yolu (UNC) yazın ya da işi doğrudan {Environment.MachineName} sunucusuna bağlayın.";
 
+    // ---- SQL Server sunucu değiştirince bilgi
+
+    private static string HostKey(Job job) => "sql_host_of_job:" + job.Id.ToString(CultureInfo.InvariantCulture);
+    private static string HostSeenKey(Job job) => "sql_host_seen_of_job:" + job.Id.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// SQL Server önceki çalışmadan beri başka sunucuya geçtiyse (Always On yük devri) ne olduğu ve bilinen nedeni; geçmediyse
+    /// null. Yük devri kendiliğinden olur, kimse fark etmeden günlerce sürebilir.
+    /// </summary>
+    public string? MovedText(Job job, DateTime now)
+    {
+        // İlk çalışmada önceki sunucu bilinmez. Klasör yerel sürücü yoluysa yedekler o güne dek bu bilgisayardan okunuyordu.
+        var before = Db.GetSetting(HostKey(job)) ?? (Remote ? Environment.MachineName : Host);
+        if (string.Equals(before, Host, StringComparison.OrdinalIgnoreCase)) return null;
+        var oldest = now.AddDays(-7);
+        var since = DateTime.TryParse(Db.GetSetting(HostSeenKey(job)), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var seen) && seen > oldest ? seen : oldest;
+        var cause = ClusterEvents.Summary(ClusterEvents.Read(since));
+        return $"SQL Server başka sunucuya geçti: önceden {before}, şimdi {Host}. " +
+            (cause != null ? $"{Environment.MachineName} üzerindeki küme olayları: {cause}." : "Nedeni bu bilgisayarın olay günlüğünde yok; Failover Cluster Manager'da Cluster Events bölümüne bakın.") +
+            $" Yedekler artık {Host} üzerinden alınıyor. Geçiş planlı değilse sunucu yöneticisine bildirin.";
+    }
+
+    /// <summary>Aynı geçiş bir kez bildirilir.</summary>
+    public void Seen(Job job, DateTime now) => Db.SetSettings((HostKey(job), Host), (HostSeenKey(job), now.ToString("o", CultureInfo.InvariantCulture)));
+
     // ---- başka sunucuya bağlanınca listede olmayan veritabanları
 
     private static string ServerKey(Job job) => "sql_server_of_job:" + job.Id.ToString(CultureInfo.InvariantCulture);

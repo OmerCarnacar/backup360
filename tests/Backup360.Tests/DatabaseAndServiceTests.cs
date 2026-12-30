@@ -229,6 +229,7 @@ public class DatabaseTests
 
         job.Targets = new() { "gdrive" };
         Db.Save(job);
+        (await SqlFolder.OpenAsync(job, bak, default)).Seen(job, DateTime.Now);   // geçiş bildirimi ayrı testte
         var full = await BackupRunner.RunAsync(job.Id, null, default);
         Assert.True(full.Status == "success", full.Detail);
         Assert.Single(Directory.GetFiles(s.Cloud1, $"{name}_FULL_*.7z", SearchOption.AllDirectories));
@@ -251,6 +252,55 @@ public class DatabaseTests
         Assert.Single(Directory.GetFiles(s.Cloud1, $"{name}_LOG_{stamp}.7z", SearchOption.AllDirectories));
         Assert.Empty(Directory.GetFiles(bak));
     });
+
+    [Fact]
+    public Task Move_to_the_other_server_is_reported_once_with_its_cause() => OnOtherServer(async (s, job, bak, name) =>
+    {
+        var at = new DateTime(2026, 12, 29, 18, 3, 7);
+        ClusterEvents.ReadOverride = _ => new() { (at.AddSeconds(90), 1564), (at.AddSeconds(91), 1177), (at, 1135), (at.AddSeconds(80), 1564) };
+        try
+        {
+            // Akşam ön kontrolü de bildirir, ama gece çalışmasının bildirimini harcamaz.
+            var place = await SqlFolder.OpenAsync(job, bak, default);
+            Assert.Contains("SUNUCU2", place.MovedText(job, DateTime.Now));
+
+            var first = await BackupRunner.RunAsync(job.Id, null, default);
+            Assert.True(first.Status == "warning", first.Detail);
+            var told = Problems.List(0, true).Single(p => p.Message.Contains("başka sunucuya geçti")).Message;
+            Assert.Contains($"önceden {Environment.MachineName}, şimdi SUNUCU2", told);
+            Assert.Contains("29.12 18:03 bir sunucu kümeden çıkarıldı", told);
+            Assert.True(told.IndexOf("tanık", StringComparison.Ordinal) < told.IndexOf("quorum", StringComparison.Ordinal));
+
+            var second = await BackupRunner.RunAsync(job.Id, null, default);
+            Assert.True(second.Status == "success", second.Detail);
+
+            // Geri dönünce de bir kez bildirilir; olay yoksa nerede aranacağı yazılır.
+            ClusterEvents.ReadOverride = _ => new();
+            SqlFolder.HostOverride = Environment.MachineName;
+            var back = (await SqlFolder.OpenAsync(job, bak, default)).MovedText(job, DateTime.Now);
+            Assert.Contains($"önceden SUNUCU2, şimdi {Environment.MachineName}", back);
+            Assert.Contains("Cluster Events", back);
+        }
+        finally { ClusterEvents.ReadOverride = null; }
+    });
+
+    [Fact]
+    public async Task Sql_server_that_never_moved_is_not_reported()
+    {
+        using var s = new Sandbox();
+        var job = DbJob("Gece", "mssql");
+        Db.Save(job);
+        SqlFolder.HostOverride = Environment.MachineName;
+        try
+        {
+            Assert.Null((await SqlFolder.OpenAsync(job, @"C:\yedek", default)).MovedText(job, DateTime.Now));
+            // Ağ klasörüyle başından beri uzak sunucuyu yedekleyen iş ilk çalışmada yanlış uyarı vermez.
+            SqlFolder.HostOverride = "UZAK";
+            Assert.Null((await SqlFolder.OpenAsync(job, @"\\nas\yedek", default)).MovedText(job, DateTime.Now));
+        }
+        finally { SqlFolder.HostOverride = null; }
+        Assert.Empty(ClusterEvents.Read(DateTime.Now.AddDays(-7)));   // küme olmayan bilgisayarda hata vermez
+    }
 
     [Fact]
     public Task Unreadable_other_server_stops_before_any_backup_is_taken() => OnOtherServer(async (s, job, bak, name) =>

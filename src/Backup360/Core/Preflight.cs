@@ -220,6 +220,7 @@ public static class Preflight
 
         var dir = await Patient("yedek klasörü", () => MsSql.BackupFolderAsync(job, ct));
         var place = await Patient("sunucu adı", () => SqlFolder.OpenAsync(job, dir, ct));
+        if (place.MovedText(job, DateTime.Now) is { } moved) add("SQL Server sunucusu", Problems.Warning, moved);
         if (place.Missing(job, all) is { Count: > 0 } absent) add("Eksik veritabanları", Problems.Warning, place.MissingText(absent));
         if (await place.WhyUnreadableAsync(job, ct) is { } unreadable) add("SQL yedek klasörü", Problems.Error, unreadable);
         else if (!await Exists(place.ReadDir, ct))
