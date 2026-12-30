@@ -1,3 +1,14 @@
+## 2026.12.30.0810
+
+### Eklendi
+- Always On yük devrinden sonra bağlanılan sunucuda bulunmayan veritabanları (gruba girmeyenler) adlarıyla uyarı olarak bildirilir; önceden sessizce atlanıyordu. Akşam ön kontrolü de bunu önceden haber verir
+
+### Düzeltildi
+- SQL Server, Backup360'ın çalıştığı bilgisayardan başka bir sunucuya geçince (Always On yük devri) yedekler alınıp gönderilemiyordu: dosya öteki sunucunun diskine yazılıyor, Backup360 onu kendi diskinde arıyordu. Artık öteki sunucunun yönetim paylaşımından (\\SUNUCU\Y$\...) okunup gönderilir
+- Öteki sunucunun diski okunamıyorsa iş, bütün veritabanlarını boşuna yedeklemeden başta durur ve ne yapılacağını yazar; log yedeği de alınmadığı için zincir bölünmez
+- Öteki sunucuda kalmış log yedekleri sonraki çalışmada gönderilir; kalmış tam yedekler ancak yenileri gönderilince silinir
+- Yeni adla geri yükleme, SQL Server başka bir sunucudayken de çalışır
+
 ## 2026.12.29.0847
 
 ### Eklendi
