@@ -1,3 +1,9 @@
+## 2026.12.30.0821
+
+### Eklendi
+- SQL Server başka bir sunucuya geçince (Always On yük devri) bu, geçişten sonraki ilk yedekte bir kez uyarı olarak bildirilir: önceki ve şimdiki sunucu, Windows küme olaylarından okunan neden ve saatleriyle. Geri dönüş de bildirilir. Önceden geçiş fark edilmeden günlerce sürebiliyordu
+- Akşam ön kontrolü de sunucu değişikliğini haber verir
+
 ## 2026.12.30.0810
 
 ### Eklendi
